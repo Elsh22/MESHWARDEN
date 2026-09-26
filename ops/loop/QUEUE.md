@@ -65,7 +65,7 @@ Base: 09dfd51. Harness commit 385188a, then workspace cargo fmt 09dfd51, which a
   Evidence: gate passes; both self-tests; `cargo tree -p mw-session --depth 1`.
   Commit: feat(session): scaffold mw-session with machine purity check
 
-- [ ] T2 Slice 4b: machine API and error taxonomy
+- [x] T2 Slice 4b: machine API and error taxonomy (commit: see log)
   Needs: T1
   Cite: ADR-017 Division of responsibility (AuthOutcome, capability accessor
         discipline), Authentication flow, Transition points, Failure behavior,
