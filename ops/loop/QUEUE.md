@@ -15,6 +15,12 @@ Base: 09dfd51. Harness commit 385188a, then workspace cargo fmt 09dfd51, which a
   is chosen in Slice 4.
 - Durations and times in mw-session are u64 Unix seconds, matching NodeCertificate valid_from/valid_until. policy_max_session_duration is a u64 seconds input (core::time is banned by the purity check). Computing session_valid_until must never wrap: use checked or saturating arithmetic and test the u64::MAX edge.
 - NodeId (crates/mw-identity/src/node_id.rs) keeps its in-memory `prefix: [u8; NODE_ID_PREFIX_LEN]`. It is not a wire or spec field: NodeId serializes only as its 34-char text form (collect_str / deserialize_str), so crypto-boundary.mdc does not apply. Do not flag or change it. Record in the T9 memo for ADR-017 Rev 7.
+- T3 local certificate (confirmed 2026-12-06): `LocalCertificate::from_wire_bytes` decodes the node's own certificate before the machine exists, so a bad local certificate fails with that constructor's `mw_identity::Error`, never as a peer error.
+- T3 local certificate check (confirmed 2026-12-06): the AuthMachine constructors verify the local certificate against `issuer_public_key` and `now` before sending anything, and fail with a new local-side `AuthError` variant that is clearly not a peer error. Adding that variant is in scope; it is not a wire or spec change.
+- T3 auth_version (confirmed 2026-12-06): v1 is the literal 1 from the ADR-017 `AuthTranscriptV1` block, a constant inside mw-session::machine with a doc note that it belongs in mw-proto later. Moving it is a wire-constant change and stays maintainer-only. Record in the T9 memo.
+- T3 encoding error (confirmed 2026-12-06): keep `AuthError::Encoding` even though no v1 input reaches it, so the machine never panics. Its doc says it is unreachable in v1 and why.
+- T3 node ids (confirmed 2026-12-06): node ids never travel on the wire, so both come from certificate subjects. The ADR parse and subject checks still run but cannot fail at machine level. Tests record those rows as unreachable rather than faking them. Record in the T9 memo for ADR-017 Rev 7.
+- Overnight run (confirmed 2026-12-06): stop at T9 as written. Do not start Slice 5. Commits stay local; the maintainer pushes.
 
 ## Maintainer-only (always STOP, never decide)
 - Any edit to docs/adr/** or docs/spec/** (ADR revisions, amendments, rows).
@@ -92,6 +98,12 @@ Base: 09dfd51. Harness commit 385188a, then workspace cargo fmt 09dfd51, which a
 
 - [ ] T3 Slice 4c: client path
   Needs: T2
+  Start: an earlier iteration was cut off by the usage cap. Its uncommitted
+  work is saved in ops/loop/runs/T3-wip.patch (auth.rs, local.rs, edits to
+  machine.rs, error.rs, events.rs, outcome.rs). Apply it with
+  `git apply ops/loop/runs/T3-wip.patch` and review it against runs/T3.md and
+  the T3 decisions above instead of starting over. Keep the file name auth.rs
+  (the plan says client.rs). Leave the .patch file itself unchanged.
   Cite: ADR-017 Authentication flow, Transition points, AuthTranscriptV1,
         Exact-length validation, v1 signature-list rules, Certificate
         validation ordering, Algorithm handling / v1 validation rules

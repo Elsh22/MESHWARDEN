@@ -27,7 +27,12 @@
       "Bash(wc *)",
       "Bash(head *)",
       "Bash(tail *)",
-      "Bash(chmod +x xtask/*)"
+      "Bash(chmod +x xtask/*)",
+      "Bash(cat *)",
+      "Bash(sed -n *)",
+      "Bash(sort *)",
+      "Bash(diff *)",
+      "Bash(git apply *)"
     ],
     "deny": [
       "Bash(git push *)",

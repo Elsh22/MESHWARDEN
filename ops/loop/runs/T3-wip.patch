@@ -1,0 +1,679 @@
+diff --git a/crates/mw-session/src/machine.rs b/crates/mw-session/src/machine.rs
+index 9d257e2..f1214e0 100644
+--- a/crates/mw-session/src/machine.rs
++++ b/crates/mw-session/src/machine.rs
+@@ -13,21 +13,25 @@
+ //! timer, and draws no entropy. The current time, the channel binding, and
+ //! nonces are inputs supplied by the driver in [`AuthStart`].
+ //!
+-//! This module holds the machine's inputs ([`AuthStart`], [`AuthInput`]),
+-//! outputs ([`AuthOutput`]), result ([`AuthOutcome`]), and errors
+-//! ([`AuthError`]). The machine itself lands with the client and server
+-//! paths (Slice 4c, 4d).
++//! This module holds the machine ([`AuthMachine`]), its inputs
++//! ([`AuthStart`], [`LocalCertificate`], [`AuthInput`]), outputs
++//! ([`AuthOutput`]), result ([`AuthOutcome`]), and errors ([`AuthError`]).
++//! The client role lands in Slice 4c, the server role in Slice 4d.
+ //!
+ //! `xtask/check-machine-purity.sh`, run by `xtask/gate.sh`, enforces the
+ //! textual part of these rules on every `machine` source file.
+ 
++mod auth;
+ mod error;
+ mod events;
++mod local;
+ mod outcome;
+ 
++pub use auth::AuthMachine;
+ pub use error::{
+     AlgorithmField, AlgorithmRejection, AuthError, CertificateFault, ExactLengthField,
+     ViolationKind,
+ };
+ pub use events::{AuthInput, AuthMessage, AuthOutput, AuthStart, InputKind, Role, SignRequest};
++pub use local::LocalCertificate;
+ pub use outcome::AuthOutcome;
+diff --git a/crates/mw-session/src/machine/error.rs b/crates/mw-session/src/machine/error.rs
+index 9b1a135..e39f161 100644
+--- a/crates/mw-session/src/machine/error.rs
++++ b/crates/mw-session/src/machine/error.rs
+@@ -23,7 +23,9 @@ pub enum AuthError {
+ 
+     /// Failure behavior: "Any size or count bound exceeded" and "`capabilities`
+     /// exceeding `MAX_CERT_CAPABILITIES`" (Negative: "Certificate with 65
+-    /// capabilities"), restricted to bounds inside a certificate.
++    /// capabilities"), for bounds inside the peer certificate, and for the
++    /// local signature fed back as [`AuthInput::Signature`](super::AuthInput)
++    /// when it exceeds `MAX_SIGNATURE_BYTES`.
+     ///
+     /// Certificates reach the machine as `BoundedBytes<MAX_CERTIFICATE_WIRE_BYTES>`,
+     /// so the whole-certificate bound is enforced by the `mw-proto` message
+@@ -31,7 +33,7 @@ pub enum AuthError {
+     /// list over the bound fails `mw_proto::decode_exact`, whose
+     /// `BoundExceeded` does not name the field (see `mw_identity::Error::Wire`),
+     /// so neither does this variant.
+-    #[error("certificate field declares {declared}; maximum is {max}")]
++    #[error("declared {declared}; maximum is {max}")]
+     LimitExceeded { declared: usize, max: usize },
+ 
+     /// Failure behavior: "Exact-length field with wrong length", "Empty,
+@@ -72,6 +74,17 @@ pub enum AuthError {
+     /// signature").
+     #[error("peer authentication proof does not verify")]
+     AuthProofInvalid,
++
++    /// `AuthTranscriptV1` or an outbound message could not be built from
++    /// fields the machine had already validated. Not an ADR-017 row: no input
++    /// reaches it in v1, because every exact-length field is checked first,
++    /// the worst-case transcript is 4293 bytes against
++    /// `MAX_AUTH_TRANSCRIPT_BYTES` (8192), and the only size bound an input
++    /// can break is reported as [`LimitExceeded`](Self::LimitExceeded). It
++    /// exists so the machine returns an error instead of panicking if those
++    /// facts ever drift.
++    #[error("authentication data could not be encoded")]
++    Encoding(#[source] mw_proto::Error),
+ }
+ 
+ /// The rule broken in an [`AuthError::ProtocolViolation`].
+diff --git a/crates/mw-session/src/machine/events.rs b/crates/mw-session/src/machine/events.rs
+index 659a02d..621d944 100644
+--- a/crates/mw-session/src/machine/events.rs
++++ b/crates/mw-session/src/machine/events.rs
+@@ -7,12 +7,9 @@
+ 
+ use mw_crypto::ed25519::PublicKey;
+ use mw_crypto::{AlgId, Signature};
+-use mw_proto::{
+-    AuthConfirm, AuthInit, AuthResponse, BoundedBytes, MAX_AUTH_TRANSCRIPT_BYTES,
+-    MAX_CERTIFICATE_WIRE_BYTES,
+-};
++use mw_proto::{AuthConfirm, AuthInit, AuthResponse, BoundedBytes, MAX_AUTH_TRANSCRIPT_BYTES};
+ 
+-use super::AuthOutcome;
++use super::{AuthOutcome, LocalCertificate};
+ 
+ /// Which end of the TLS connection this machine speaks for. The client is the
+ /// TLS initiator (ADR-017 "Authentication flow").
+@@ -28,14 +25,15 @@ pub enum Role {
+ /// binding, and the nonce are inputs because the machine reads no clock and
+ /// draws no entropy (ADR-017 "Division of responsibility", INV-4).
+ ///
++/// The role is not a field: the `AuthMachine` constructor names it.
++///
+ /// No `Debug`: the channel binding is the TLS exporter value, and T8 gives
+ /// that value a redacted `Debug` at its source.
+ pub struct AuthStart {
+-    pub role: Role,
+-    /// This node's certificate, exactly as it will appear on the wire. It is
+-    /// sent as-is and bound into the transcript as-is (ADR-017
+-    /// `AuthTranscriptV1`: "Exact octets observed on the wire").
+-    pub local_certificate: BoundedBytes<MAX_CERTIFICATE_WIRE_BYTES>,
++    /// This node's certificate. Its wire octets are sent as-is and bound into
++    /// the transcript as-is (ADR-017 `AuthTranscriptV1`: "Exact octets
++    /// observed on the wire").
++    pub local_certificate: LocalCertificate,
+     /// Issuer public key for validating the peer certificate. It comes only
+     /// from caller-supplied trusted material, never from the wire (INV-3).
+     pub issuer_public_key: PublicKey,
+diff --git a/crates/mw-session/src/machine/outcome.rs b/crates/mw-session/src/machine/outcome.rs
+index 3697b92..cba89c0 100644
+--- a/crates/mw-session/src/machine/outcome.rs
++++ b/crates/mw-session/src/machine/outcome.rs
+@@ -50,6 +50,22 @@ impl AuthOutcome {
+         }
+     }
+ 
++    /// Built by the machine after every check succeeded (ADR-017 "Division
++    /// of responsibility": a "verified `AuthOutcome`").
++    pub(super) fn verified(
++        peer_node_id: NodeId,
++        peer_capability_codes: BoundedVec<u16, MAX_CERT_CAPABILITIES>,
++        authenticated_at: u64,
++        session_valid_until: u64,
++    ) -> Self {
++        Self {
++            peer_node_id,
++            peer_capability_codes,
++            authenticated_at,
++            session_valid_until,
++        }
++    }
++
+     /// The authenticated peer, equal to the subject of the verified peer
+     /// certificate (ADR-017 "NodeId representation").
+     pub fn peer_node_id(&self) -> NodeId {
+diff --git a/crates/mw-session/src/machine/auth.rs b/crates/mw-session/src/machine/auth.rs
+new file mode 100644
+index 0000000..1e46b29
+--- /dev/null
++++ b/crates/mw-session/src/machine/auth.rs
+@@ -0,0 +1,473 @@
++//! `AuthMachine`, the pure authentication state machine (ADR-017 "Division
++//! of responsibility"). Slice 4c implements the client role.
++
++use mw_crypto::ed25519::PublicKey;
++use mw_crypto::{AlgId, Signature, Verifier as _};
++use mw_identity::{NodeCertificate, NodeId};
++use mw_proto::{
++    AUTH_ROLE_CLIENT, AUTH_ROLE_SERVER, AUTH_TRANSCRIPT_DOMAIN_V1, AuthConfirm, AuthInit,
++    AuthResponse, AuthTranscriptV1, BoundedBytes, BoundedVec, MAX_AUTH_TRANSCRIPT_BYTES,
++    MAX_CERTIFICATE_WIRE_BYTES, MAX_SIGNATURE_BYTES, WireSignature,
++};
++
++use super::{
++    AlgorithmField, AlgorithmRejection, AuthError, AuthInput, AuthMessage, AuthOutcome, AuthOutput,
++    AuthStart, CertificateFault, ExactLengthField, InputKind, LocalCertificate, Role, SignRequest,
++    ViolationKind,
++};
++
++/// `auth_version` 1 (ADR-017 `AuthTranscriptV1`). `mw-proto` exports no
++/// constant for it.
++const AUTH_VERSION_V1: u16 = 1;
++
++/// v1 is a fixed-algorithm protocol: `auth_algorithm` is Ed25519 (ADR-017
++/// "v1 validation rules" rule 1).
++const AUTH_ALGORITHM: AlgId = AlgId::Ed25519;
++
++/// The certificate public-key algorithm. The field is untagged, so this is
++/// the v1 assumption, not a wire fact (ADR-017 "Legacy:
++/// `NodeCertificate.public_key` is untagged").
++const CERTIFICATE_KEY_ALGORITHM: AlgId = AlgId::Ed25519;
++
++/// ADR-017 "Exact-length validation".
++const CHANNEL_BINDING_LEN: usize = 32;
++const NONCE_LEN: usize = 32;
++const NODE_ID_LEN: usize = 34;
++
++/// The sans-I/O authentication machine for one connection.
++///
++/// It receives every input from the driver ([`AuthStart`], [`AuthInput`]),
++/// holds only public keys, and asks the driver to sign through
++/// [`SignRequest`] (INV-14). Any error is terminal: the machine accepts no
++/// further input, so a failed exchange leaves no partial state to resume
++/// (ADR-017 "Failure behavior", INV-9).
++///
++/// No `Debug`: it holds the channel binding.
++pub struct AuthMachine {
++    fixed: Fixed,
++    state: State,
++}
++
++/// Inputs fixed at start.
++struct Fixed {
++    local: LocalCertificate,
++    issuer_public_key: PublicKey,
++    channel_binding: BoundedBytes<CHANNEL_BINDING_LEN>,
++    local_nonce: BoundedBytes<NONCE_LEN>,
++    now: u64,
++    policy_max_session_duration: u64,
++}
++
++enum State {
++    /// Client: `AUTH_INIT` was emitted.
++    ClientAwaitingResponse,
++    /// Client: the server proof verified; the client's own signature is
++    /// pending. `outcome` is released only with `AUTH_CONFIRM`.
++    ClientAwaitingSignature { outcome: AuthOutcome },
++    /// Authentication completed.
++    Done,
++    /// A check failed. Also the placeholder while an input is processed, so
++    /// an error leaves the machine here.
++    Failed,
++}
++
++impl AuthMachine {
++    /// Starts the client (TLS initiator) side and returns the `AUTH_INIT` to
++    /// write (ADR-017 "Authentication flow", M1).
++    ///
++    /// Rejects a channel binding or local nonce that is not exactly 32 bytes
++    /// with `ProtocolViolation` ("Exact-length validation").
++    pub fn start_client(start: AuthStart) -> Result<(Self, AuthOutput), AuthError> {
++        exact_len(
++            start.channel_binding.as_slice(),
++            ExactLengthField::ChannelBinding,
++            CHANNEL_BINDING_LEN,
++        )?;
++        exact_len(
++            start.local_nonce.as_slice(),
++            ExactLengthField::ClientNonce,
++            NONCE_LEN,
++        )?;
++        let init = AuthInit {
++            auth_version: AUTH_VERSION_V1,
++            client_nonce: start.local_nonce.clone(),
++            client_certificate: start.local_certificate.wire_bytes().clone(),
++        };
++        let machine = Self {
++            fixed: Fixed {
++                local: start.local_certificate,
++                issuer_public_key: start.issuer_public_key,
++                channel_binding: start.channel_binding,
++                local_nonce: start.local_nonce,
++                now: start.now,
++                policy_max_session_duration: start.policy_max_session_duration,
++            },
++            state: State::ClientAwaitingResponse,
++        };
++        Ok((machine, AuthOutput::Send(AuthMessage::AuthInit(init))))
++    }
++
++    /// Feeds the next event and returns what the driver must do next.
++    ///
++    /// An input the current state does not accept is
++    /// `ProtocolViolation(UnexpectedInput)`: an out-of-order message, or any
++    /// input after completion or after an error (ADR-017 "Failure
++    /// behavior").
++    pub fn handle(&mut self, input: AuthInput) -> Result<AuthOutput, AuthError> {
++        let state = core::mem::replace(&mut self.state, State::Failed);
++        let (next, output) = match (state, input) {
++            (
++                State::ClientAwaitingResponse,
++                AuthInput::Message(AuthMessage::AuthResponse(response)),
++            ) => self.client_on_response(&response)?,
++            (State::ClientAwaitingSignature { outcome }, AuthInput::Signature(signature)) => {
++                client_on_signature(signature, outcome)?
++            }
++            (_, input) => {
++                return Err(AuthError::ProtocolViolation(
++                    ViolationKind::UnexpectedInput {
++                        received: input_kind(&input),
++                    },
++                ));
++            }
++        };
++        self.state = next;
++        Ok(output)
++    }
++
++    /// Validates `AUTH_RESPONSE` and verifies the server's proof (ADR-017
++    /// "Authentication flow", M2).
++    ///
++    /// Order: version, exact lengths, nonce reuse, signature list, signature
++    /// algorithm, peer certificate (decode, then `verify` in the ADR-017
++    /// "Certificate validation ordering"), node ids, proof. Structural and
++    /// cheap checks come before cryptographic ones.
++    fn client_on_response(
++        &self,
++        response: &AuthResponse,
++    ) -> Result<(State, AuthOutput), AuthError> {
++        let fixed = &self.fixed;
++        if response.auth_version != AUTH_VERSION_V1 {
++            return Err(AuthError::UnsupportedVersion {
++                received: response.auth_version,
++            });
++        }
++        exact_len(
++            response.server_nonce.as_slice(),
++            ExactLengthField::ServerNonce,
++            NONCE_LEN,
++        )?;
++        if response.server_nonce == fixed.local_nonce {
++            return Err(AuthError::ProtocolViolation(ViolationKind::NonceReuse));
++        }
++        let proof = single_proof(response.signatures.as_slice())?;
++        let peer = peer_certificate(
++            &response.server_certificate,
++            &fixed.issuer_public_key,
++            fixed.now,
++        )?;
++
++        let client_node_id = transcript_node_id(fixed.local.subject(), Role::Client)?;
++        let server_node_id = transcript_node_id(peer.subject, Role::Server)?;
++        let transcript = |role: u8| {
++            signing_bytes(
++                role,
++                &fixed.channel_binding,
++                &client_node_id,
++                &server_node_id,
++                &fixed.local_nonce,
++                &response.server_nonce,
++                fixed.local.wire_bytes(),
++                &response.server_certificate,
++            )
++        };
++
++        verify_proof(&peer, &transcript(AUTH_ROLE_SERVER)?, proof)?;
++
++        // ADR-017 "Session validity and expiry". Saturating, so a large
++        // policy duration can never wrap below `now` (QUEUE Decisions in
++        // force).
++        let session_valid_until = fixed
++            .local
++            .valid_until()
++            .min(peer.valid_until)
++            .min(fixed.now.saturating_add(fixed.policy_max_session_duration));
++        let capability_codes = BoundedVec::new(peer.capabilities).map_err(limit_or_encoding)?;
++        let outcome = AuthOutcome::verified(
++            peer.subject,
++            capability_codes,
++            fixed.now,
++            session_valid_until,
++        );
++
++        let request = SignRequest {
++            role: Role::Client,
++            algorithm: AUTH_ALGORITHM,
++            signing_bytes: transcript(AUTH_ROLE_CLIENT)?,
++        };
++        Ok((
++            State::ClientAwaitingSignature { outcome },
++            AuthOutput::Sign(request),
++        ))
++    }
++}
++
++/// Wraps the client's own signature into `AUTH_CONFIRM` (M3) and releases
++/// the outcome. The client transitions once the driver has written it
++/// (ADR-017 "Transition points").
++///
++/// The signature must use `auth_algorithm` ("v1 validation rules" rule 2) and
++/// fit `MAX_SIGNATURE_BYTES`.
++fn client_on_signature(
++    signature: Signature,
++    outcome: AuthOutcome,
++) -> Result<(State, AuthOutput), AuthError> {
++    if signature.alg != AUTH_ALGORITHM {
++        return Err(AuthError::UnsupportedAlgorithm(
++            AlgorithmRejection::NotAuthAlgorithm {
++                code: signature.alg.as_u16(),
++                auth_algorithm: AUTH_ALGORITHM.as_u16(),
++            },
++        ));
++    }
++    let bytes =
++        BoundedBytes::<MAX_SIGNATURE_BYTES>::new(signature.bytes).map_err(limit_or_encoding)?;
++    let signatures = BoundedVec::new(vec![WireSignature {
++        algorithm: signature.alg.as_u16(),
++        signature: bytes,
++    }])
++    .map_err(limit_or_encoding)?;
++    Ok((
++        State::Done,
++        AuthOutput::Authenticated {
++            final_message: Some(AuthConfirm { signatures }),
++            outcome,
++        },
++    ))
++}
++
++fn input_kind(input: &AuthInput) -> InputKind {
++    match input {
++        AuthInput::Message(AuthMessage::AuthInit(_)) => InputKind::AuthInit,
++        AuthInput::Message(AuthMessage::AuthResponse(_)) => InputKind::AuthResponse,
++        AuthInput::Message(AuthMessage::AuthConfirm(_)) => InputKind::AuthConfirm,
++        AuthInput::Signature(_) => InputKind::Signature,
++    }
++}
++
++/// ADR-017 "Exact-length validation": within bound but not exact is a
++/// `ProtocolViolation` naming the field.
++fn exact_len(bytes: &[u8], field: ExactLengthField, expected: usize) -> Result<(), AuthError> {
++    if bytes.len() == expected {
++        Ok(())
++    } else {
++        Err(AuthError::ProtocolViolation(ViolationKind::ExactLength {
++            field,
++            expected,
++            actual: bytes.len(),
++        }))
++    }
++}
++
++/// ADR-017 "v1 signature-list rules" and "v1 validation rules": exactly one
++/// signature, whose algorithm is known, is `auth_algorithm`, and is the
++/// certificate key algorithm. Returns that signature and its algorithm.
++fn single_proof(signatures: &[WireSignature]) -> Result<(&WireSignature, AlgId), AuthError> {
++    let Some(proof) = signatures.first() else {
++        return Err(AuthError::ProtocolViolation(
++            ViolationKind::EmptySignatureList,
++        ));
++    };
++    for (i, signature) in signatures.iter().enumerate() {
++        if signatures[..i]
++            .iter()
++            .any(|earlier| earlier.algorithm == signature.algorithm)
++        {
++            return Err(AuthError::ProtocolViolation(
++                ViolationKind::DuplicateSignatureAlgorithm {
++                    code: signature.algorithm,
++                },
++            ));
++        }
++    }
++    if signatures.len() > 1 {
++        return Err(AuthError::ProtocolViolation(
++            ViolationKind::MultipleSignatures {
++                count: signatures.len(),
++            },
++        ));
++    }
++    let code = proof.algorithm;
++    let alg = AlgId::from_u16(code).map_err(|_| {
++        AuthError::UnsupportedAlgorithm(AlgorithmRejection::UnknownCode {
++            field: AlgorithmField::ProofSignature,
++            code,
++        })
++    })?;
++    if alg != AUTH_ALGORITHM {
++        return Err(AuthError::UnsupportedAlgorithm(
++            AlgorithmRejection::NotAuthAlgorithm {
++                code,
++                auth_algorithm: AUTH_ALGORITHM.as_u16(),
++            },
++        ));
++    }
++    if alg != CERTIFICATE_KEY_ALGORITHM {
++        return Err(AuthError::UnsupportedAlgorithm(
++            AlgorithmRejection::NotCertificateKeyAlgorithm {
++                code,
++                key_algorithm: CERTIFICATE_KEY_ALGORITHM.as_u16(),
++            },
++        ));
++    }
++    Ok((proof, alg))
++}
++
++/// Decodes the peer certificate from its wire octets and validates it at
++/// `now` against the caller-supplied issuer key (INV-3). Decode precedence is
++/// ADR-017 "Normative parsing rules"; validation order is ADR-017
++/// "Certificate validation ordering", both implemented by `mw-identity`.
++fn peer_certificate(
++    wire: &BoundedBytes<MAX_CERTIFICATE_WIRE_BYTES>,
++    issuer_public_key: &PublicKey,
++    now: u64,
++) -> Result<NodeCertificate, AuthError> {
++    let cert = NodeCertificate::from_wire_bytes(wire.as_slice()).map_err(certificate_error)?;
++    cert.verify(issuer_public_key, now).map_err(|e| match e {
++        mw_identity::Error::NotYetValid { .. } | mw_identity::Error::Expired { .. } => {
++            AuthError::PeerCertificateNotValidAt {
++                now,
++                valid_from: cert.valid_from,
++                valid_until: cert.valid_until,
++            }
++        }
++        other => certificate_error(other),
++    })?;
++    Ok(cert)
++}
++
++/// Maps a peer-certificate failure to the ADR-017 "Failure behavior" row.
++fn certificate_error(e: mw_identity::Error) -> AuthError {
++    use mw_identity::Error as E;
++    match e {
++        E::Wire(mw_proto::Error::BoundExceeded { declared, max }) => {
++            AuthError::LimitExceeded { declared, max }
++        }
++        E::WireTooLarge { len, max } => AuthError::LimitExceeded { declared: len, max },
++        E::TooManyCapabilities { count, max } => AuthError::LimitExceeded {
++            declared: count,
++            max,
++        },
++        E::UnknownAlgorithm(unknown) => {
++            AuthError::UnsupportedAlgorithm(AlgorithmRejection::UnknownCode {
++                field: AlgorithmField::CertificateSignature,
++                code: unknown.code,
++            })
++        }
++        E::SubjectKeyMismatch => {
++            AuthError::PeerCertificateInvalid(CertificateFault::SubjectKeyMismatch)
++        }
++        E::IssuerKeyMismatch => {
++            AuthError::PeerCertificateInvalid(CertificateFault::IssuerKeyMismatch)
++        }
++        E::BadSignature(_) => AuthError::PeerCertificateInvalid(CertificateFault::BadSignature),
++        E::MalformedSubjectPublicKey(_) => {
++            AuthError::PeerCertificateInvalid(CertificateFault::MalformedSubjectPublicKey)
++        }
++        E::LifetimeExceedsMaximum {
++            valid_from,
++            valid_until,
++        } => AuthError::PeerCertificateInvalid(CertificateFault::LifetimeExceedsMaximum {
++            valid_from,
++            valid_until,
++        }),
++        other => AuthError::MalformedCertificate(other),
++    }
++}
++
++/// The transcript node-id field for `endpoint`: the canonical 34-byte text
++/// of the certificate subject. ADR-017 "NodeId representation" requires that
++/// it parse as a `NodeId` equal to that subject; both checks run here.
++/// Node ids are not carried by any v1 message, so the field is always derived
++/// from a subject that already decoded as a `NodeId`.
++fn transcript_node_id(subject: NodeId, endpoint: Role) -> Result<Vec<u8>, AuthError> {
++    let text = subject.to_string();
++    let field = match endpoint {
++        Role::Client => ExactLengthField::ClientNodeId,
++        Role::Server => ExactLengthField::ServerNodeId,
++    };
++    exact_len(text.as_bytes(), field, NODE_ID_LEN)?;
++    let parsed: NodeId = text
++        .parse()
++        .map_err(|_| AuthError::ProtocolViolation(ViolationKind::NodeIdUnparseable { endpoint }))?;
++    if parsed != subject {
++        return Err(AuthError::ProtocolViolation(
++            ViolationKind::NodeIdSubjectMismatch { endpoint },
++        ));
++    }
++    Ok(text.into_bytes())
++}
++
++/// `AuthTranscriptV1::to_signing_bytes` for `role`. Both endpoints sign the
++/// same field values, differing only in `role` (ADR-017 "Authentication
++/// flow"). Certificates are the exact wire octets (ADR-017 "Normative
++/// parsing rules" rule 3).
++#[allow(clippy::too_many_arguments)]
++fn signing_bytes(
++    role: u8,
++    channel_binding: &BoundedBytes<CHANNEL_BINDING_LEN>,
++    client_node_id: &[u8],
++    server_node_id: &[u8],
++    client_nonce: &BoundedBytes<NONCE_LEN>,
++    server_nonce: &BoundedBytes<NONCE_LEN>,
++    client_certificate: &BoundedBytes<MAX_CERTIFICATE_WIRE_BYTES>,
++    server_certificate: &BoundedBytes<MAX_CERTIFICATE_WIRE_BYTES>,
++) -> Result<BoundedBytes<MAX_AUTH_TRANSCRIPT_BYTES>, AuthError> {
++    let transcript = AuthTranscriptV1::new(
++        AUTH_TRANSCRIPT_DOMAIN_V1.to_vec(),
++        AUTH_VERSION_V1,
++        AUTH_ALGORITHM.as_u16(),
++        role,
++        channel_binding.as_slice().to_vec(),
++        client_node_id.to_vec(),
++        server_node_id.to_vec(),
++        client_nonce.as_slice().to_vec(),
++        server_nonce.as_slice().to_vec(),
++        client_certificate.as_slice().to_vec(),
++        server_certificate.as_slice().to_vec(),
++    )
++    .map_err(AuthError::Encoding)?;
++    let bytes = transcript.to_signing_bytes().map_err(AuthError::Encoding)?;
++    BoundedBytes::new(bytes).map_err(AuthError::Encoding)
++}
++
++/// Verifies the peer's proof over `signing_bytes` with the verified peer
++/// certificate's public key. Any verification failure is `AuthProofInvalid`
++/// ("v1 signature-list rules").
++fn verify_proof(
++    peer: &NodeCertificate,
++    signing_bytes: &BoundedBytes<MAX_AUTH_TRANSCRIPT_BYTES>,
++    (proof, alg): (&WireSignature, AlgId),
++) -> Result<(), AuthError> {
++    // `verify` already checked this key is well formed.
++    let key = PublicKey::from_bytes(&peer.public_key).map_err(|_| {
++        AuthError::PeerCertificateInvalid(CertificateFault::MalformedSubjectPublicKey)
++    })?;
++    let signature = Signature {
++        alg,
++        bytes: proof.signature.as_slice().to_vec(),
++    };
++    key.verify(signing_bytes.as_slice(), &signature)
++        .map_err(|_| AuthError::AuthProofInvalid)
++}
++
++/// A bounded container over its bound is `LimitExceeded`; nothing else can
++/// come from `BoundedBytes::new` or `BoundedVec::new`.
++fn limit_or_encoding(e: mw_proto::Error) -> AuthError {
++    match e {
++        mw_proto::Error::BoundExceeded { declared, max } => {
++            AuthError::LimitExceeded { declared, max }
++        }
++        other => AuthError::Encoding(other),
++    }
++}
+diff --git a/crates/mw-session/src/machine/local.rs b/crates/mw-session/src/machine/local.rs
+new file mode 100644
+index 0000000..c1b1ea7
+--- /dev/null
++++ b/crates/mw-session/src/machine/local.rs
+@@ -0,0 +1,51 @@
++//! This node's own certificate, as the machine needs it.
++
++use mw_identity::{NodeCertificate, NodeId};
++use mw_proto::{BoundedBytes, MAX_CERTIFICATE_WIRE_BYTES};
++
++/// This node's certificate: the exact wire octets plus the two decoded fields
++/// the machine uses.
++///
++/// Built before the machine starts, so a certificate that does not decode is
++/// the caller's configuration error, reported by `mw-identity`, and never
++/// reaches the machine as a peer failure. ADR-017 names no error for a bad
++/// local certificate. Decoding is not verification: this type does not check
++/// the issuer signature or the validity window.
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub struct LocalCertificate {
++    wire: BoundedBytes<MAX_CERTIFICATE_WIRE_BYTES>,
++    subject: NodeId,
++    valid_until: u64,
++}
++
++impl LocalCertificate {
++    /// Decodes `wire` with `NodeCertificate::from_wire_bytes` and keeps the
++    /// octets unchanged. They are sent and bound into the transcript as-is
++    /// (ADR-017 "Normative parsing rules" rule 3).
++    pub fn from_wire_bytes(
++        wire: BoundedBytes<MAX_CERTIFICATE_WIRE_BYTES>,
++    ) -> Result<Self, mw_identity::Error> {
++        let cert = NodeCertificate::from_wire_bytes(wire.as_slice())?;
++        Ok(Self {
++            wire,
++            subject: cert.subject,
++            valid_until: cert.valid_until,
++        })
++    }
++
++    /// The certificate's wire octets, exactly as supplied.
++    pub fn wire_bytes(&self) -> &BoundedBytes<MAX_CERTIFICATE_WIRE_BYTES> {
++        &self.wire
++    }
++
++    /// The certificate subject: this node's identity.
++    pub fn subject(&self) -> NodeId {
++        self.subject
++    }
++
++    /// Unix seconds, exclusive. The first term of `session_valid_until`
++    /// (ADR-017 "Session validity and expiry").
++    pub fn valid_until(&self) -> u64 {
++        self.valid_until
++    }
++}
