@@ -5,6 +5,7 @@
 - ADR-015: Wire serialization codec is postcard — Accepted, 2026-08-07. Carries Erratum 1 (2026-08-07).
 - ADR-016: rustls CryptoProvider is rustls-rustcrypto (PoC) — Accepted, 2026-08-07.
 - ADR-017: Mesh Identity Authentication and TLS Channel Binding — Accepted, 2026-08-07. Revision 6 (2026-09-25).
+- ADR-018: Drone link transports (Wi-Fi, LoRa, MAVLink telemetry radio) — Proposed, 2026-12-06.
 
 ## Coupled decisions
 
