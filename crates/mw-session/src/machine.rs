@@ -16,7 +16,7 @@
 //! This module holds the machine ([`AuthMachine`]), its inputs
 //! ([`AuthStart`], [`LocalCertificate`], [`AuthInput`]), outputs
 //! ([`AuthOutput`]), result ([`AuthOutcome`]), and errors ([`AuthError`]).
-//! The client role lands in Slice 4c, the server role in Slice 4d.
+//! Both roles are implemented: the client in Slice 4c, the server in Slice 4d.
 //!
 //! `xtask/check-machine-purity.sh`, run by `xtask/gate.sh`, enforces the
 //! textual part of these rules on every `machine` source file.

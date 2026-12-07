@@ -1,5 +1,6 @@
 //! `AuthMachine`, the pure authentication state machine (ADR-017 "Division
-//! of responsibility"). Slice 4c implements the client role.
+//! of responsibility"). Slice 4c implements the client role, Slice 4d the
+//! server role.
 
 use mw_crypto::ed25519::PublicKey;
 use mw_crypto::{AlgId, Signature, Verifier as _};
@@ -7,7 +8,7 @@ use mw_identity::{NodeCertificate, NodeId};
 use mw_proto::{
     AUTH_ROLE_CLIENT, AUTH_ROLE_SERVER, AUTH_TRANSCRIPT_DOMAIN_V1, AuthConfirm, AuthInit,
     AuthResponse, AuthTranscriptV1, BoundedBytes, BoundedVec, MAX_AUTH_TRANSCRIPT_BYTES,
-    MAX_CERTIFICATE_WIRE_BYTES, MAX_SIGNATURE_BYTES, WireSignature,
+    MAX_CERTIFICATE_WIRE_BYTES, MAX_PROOF_SIGNATURES, MAX_SIGNATURE_BYTES, WireSignature,
 };
 
 use super::{
@@ -45,7 +46,11 @@ const NODE_ID_LEN: usize = 34;
 /// `valid_response_after_rejected_response_is_unexpected_input`,
 /// `valid_response_after_out_of_order_input_is_unexpected_input`, and
 /// `correct_signature_after_rejected_signature_is_unexpected_input` in
-/// `tests/client.rs`.
+/// `tests/client.rs`, and by `valid_auth_init_after_rejected_auth_init_is_unexpected_input`,
+/// `valid_auth_init_after_out_of_order_input_is_unexpected_input`,
+/// `correct_server_signature_after_rejected_signature_is_unexpected_input`,
+/// and `valid_auth_confirm_after_rejected_auth_confirm_is_unexpected_input`
+/// in `tests/server.rs`.
 ///
 /// No `Debug`: it holds the channel binding.
 pub struct AuthMachine {
@@ -69,11 +74,32 @@ enum State {
     /// Client: the server proof verified; the client's own signature is
     /// pending. `outcome` is released only with `AUTH_CONFIRM`.
     ClientAwaitingSignature { outcome: AuthOutcome },
+    /// Server: waiting for `AUTH_INIT`. Nothing has been sent.
+    ServerAwaitingInit,
+    /// Server: `AUTH_INIT` validated; the server's own signature is pending.
+    ServerAwaitingSignature(Box<ServerPending>),
+    /// Server: `AUTH_RESPONSE` was emitted; waiting for `AUTH_CONFIRM`.
+    ServerAwaitingConfirm(Box<ServerPending>),
     /// Authentication completed.
     Done,
     /// A check failed. Also the placeholder while an input is processed, so
     /// an error leaves the machine here.
     Failed,
+}
+
+/// What the server keeps between `AUTH_INIT` and `AUTH_CONFIRM`.
+struct ServerPending {
+    /// The client certificate, already verified at `now`. Its key verifies
+    /// the client proof.
+    peer: NodeCertificate,
+    /// The role-Client transcript signing bytes the client proof must cover.
+    client_signing_bytes: BoundedBytes<MAX_AUTH_TRANSCRIPT_BYTES>,
+    /// Released only after `AUTH_CONFIRM` validates (ADR-017 "Transition
+    /// points"). Proven by
+    /// `server_signature_yields_auth_response_with_version_nonce_exact_certificate_and_one_signature`
+    /// and `valid_auth_confirm_yields_authenticated_with_no_final_message_and_verified_outcome`
+    /// in `tests/server.rs`.
+    outcome: AuthOutcome,
 }
 
 impl AuthMachine {
@@ -85,24 +111,32 @@ impl AuthMachine {
     /// certificate that does not verify against `issuer_public_key` at `now`
     /// with `LocalCertificateInvalid`. Nothing is sent in either case.
     pub fn start_client(start: AuthStart) -> Result<(Self, AuthOutput), AuthError> {
-        check_start(&start)?;
+        check_start(&start, Role::Client)?;
         let init = AuthInit {
             auth_version: AUTH_VERSION_V1,
             client_nonce: start.local_nonce.clone(),
             client_certificate: start.local_certificate.wire_bytes().clone(),
         };
         let machine = Self {
-            fixed: Fixed {
-                local: start.local_certificate,
-                issuer_public_key: start.issuer_public_key,
-                channel_binding: start.channel_binding,
-                local_nonce: start.local_nonce,
-                now: start.now,
-                policy_max_session_duration: start.policy_max_session_duration,
-            },
+            fixed: Fixed::from(start),
             state: State::ClientAwaitingResponse,
         };
         Ok((machine, AuthOutput::Send(AuthMessage::AuthInit(init))))
+    }
+
+    /// Starts the server (TLS responder) side. Nothing is sent: the server
+    /// waits for `AUTH_INIT` (ADR-017 "Authentication flow", M1).
+    ///
+    /// Rejects a channel binding or local nonce that is not exactly 32 bytes
+    /// with `ProtocolViolation` ("Exact-length validation"; the local nonce
+    /// is named `ServerNonce`), then a local certificate that does not verify
+    /// against `issuer_public_key` at `now` with `LocalCertificateInvalid`.
+    pub fn start_server(start: AuthStart) -> Result<Self, AuthError> {
+        check_start(&start, Role::Server)?;
+        Ok(Self {
+            fixed: Fixed::from(start),
+            state: State::ServerAwaitingInit,
+        })
     }
 
     /// Feeds the next event and returns what the driver must do next.
@@ -121,6 +155,16 @@ impl AuthMachine {
             (State::ClientAwaitingSignature { outcome }, AuthInput::Signature(signature)) => {
                 client_on_signature(signature, outcome)?
             }
+            (State::ServerAwaitingInit, AuthInput::Message(AuthMessage::AuthInit(init))) => {
+                self.server_on_init(&init)?
+            }
+            (State::ServerAwaitingSignature(pending), AuthInput::Signature(signature)) => {
+                self.server_on_signature(signature, pending)?
+            }
+            (
+                State::ServerAwaitingConfirm(pending),
+                AuthInput::Message(AuthMessage::AuthConfirm(confirm)),
+            ) => server_on_confirm(&confirm, *pending)?,
             (_, input) => {
                 return Err(AuthError::ProtocolViolation(
                     ViolationKind::UnexpectedInput {
@@ -181,23 +225,7 @@ impl AuthMachine {
         };
 
         verify_proof(&peer, &transcript(AUTH_ROLE_SERVER)?, proof)?;
-
-        // ADR-017 "Session validity and expiry". Saturating, so a large
-        // policy duration can never wrap below `now` (QUEUE Decisions in
-        // force). Proven by `session_valid_until_with_u64_max_policy_does_not_wrap`
-        // in `tests/client.rs`.
-        let session_valid_until = fixed
-            .local
-            .valid_until()
-            .min(peer.valid_until)
-            .min(fixed.now.saturating_add(fixed.policy_max_session_duration));
-        let capability_codes = BoundedVec::new(peer.capabilities).map_err(limit_or_encoding)?;
-        let outcome = AuthOutcome::verified(
-            peer.subject,
-            capability_codes,
-            fixed.now,
-            session_valid_until,
-        );
+        let outcome = verified_outcome(fixed, &peer)?;
 
         let request = SignRequest {
             role: Role::Client,
@@ -209,21 +237,177 @@ impl AuthMachine {
             AuthOutput::Sign(request),
         ))
     }
+
+    /// Validates `AUTH_INIT` and asks for the server's signature (ADR-017
+    /// "Authentication flow", M1 to M2).
+    ///
+    /// Order mirrors `client_on_response` without the signature list, which
+    /// `AUTH_INIT` does not carry: version, exact length, nonce reuse, peer
+    /// certificate (decode, then `verify`), node ids. The outcome is computed
+    /// here but kept until `AUTH_CONFIRM` validates (ADR-017 "Transition
+    /// points").
+    fn server_on_init(&self, init: &AuthInit) -> Result<(State, AuthOutput), AuthError> {
+        let fixed = &self.fixed;
+        if init.auth_version != AUTH_VERSION_V1 {
+            return Err(AuthError::UnsupportedVersion {
+                received: init.auth_version,
+            });
+        }
+        exact_len(
+            init.client_nonce.as_slice(),
+            ExactLengthField::ClientNonce,
+            NONCE_LEN,
+        )?;
+        if init.client_nonce == fixed.local_nonce {
+            return Err(AuthError::ProtocolViolation(ViolationKind::NonceReuse));
+        }
+        let peer = peer_certificate(
+            &init.client_certificate,
+            &fixed.issuer_public_key,
+            fixed.now,
+        )?;
+
+        let client_node_id = transcript_node_id(peer.subject, Role::Client)?;
+        let server_node_id = transcript_node_id(fixed.local.subject(), Role::Server)?;
+        let transcript = |role: u8| {
+            signing_bytes(
+                role,
+                &fixed.channel_binding,
+                &client_node_id,
+                &server_node_id,
+                &init.client_nonce,
+                &fixed.local_nonce,
+                &init.client_certificate,
+                fixed.local.wire_bytes(),
+            )
+        };
+
+        let outcome = verified_outcome(fixed, &peer)?;
+        let pending = ServerPending {
+            client_signing_bytes: transcript(AUTH_ROLE_CLIENT)?,
+            peer,
+            outcome,
+        };
+        let request = SignRequest {
+            role: Role::Server,
+            algorithm: AUTH_ALGORITHM,
+            signing_bytes: transcript(AUTH_ROLE_SERVER)?,
+        };
+        Ok((
+            State::ServerAwaitingSignature(Box::new(pending)),
+            AuthOutput::Sign(request),
+        ))
+    }
+
+    /// Wraps the server's own signature into `AUTH_RESPONSE` (M2), with the
+    /// local nonce and the local certificate's exact wire octets.
+    ///
+    /// The signature checks are the client's (`local_signature_list`).
+    fn server_on_signature(
+        &self,
+        signature: Signature,
+        pending: Box<ServerPending>,
+    ) -> Result<(State, AuthOutput), AuthError> {
+        let response = AuthResponse {
+            auth_version: AUTH_VERSION_V1,
+            server_nonce: self.fixed.local_nonce.clone(),
+            server_certificate: self.fixed.local.wire_bytes().clone(),
+            signatures: local_signature_list(signature)?,
+        };
+        Ok((
+            State::ServerAwaitingConfirm(pending),
+            AuthOutput::Send(AuthMessage::AuthResponse(response)),
+        ))
+    }
+}
+
+/// Validates `AUTH_CONFIRM` (M3): the signature list rules, then the client
+/// proof over the role-Client transcript with the verified client
+/// certificate's key. Only then is the outcome released; the server
+/// transitions here and sends nothing (ADR-017 "Transition points").
+fn server_on_confirm(
+    confirm: &AuthConfirm,
+    pending: ServerPending,
+) -> Result<(State, AuthOutput), AuthError> {
+    let proof = single_proof(confirm.signatures.as_slice())?;
+    verify_proof(&pending.peer, &pending.client_signing_bytes, proof)?;
+    Ok((
+        State::Done,
+        AuthOutput::Authenticated {
+            final_message: None,
+            outcome: pending.outcome,
+        },
+    ))
+}
+
+impl From<AuthStart> for Fixed {
+    fn from(start: AuthStart) -> Self {
+        Self {
+            local: start.local_certificate,
+            issuer_public_key: start.issuer_public_key,
+            channel_binding: start.channel_binding,
+            local_nonce: start.local_nonce,
+            now: start.now,
+            policy_max_session_duration: start.policy_max_session_duration,
+        }
+    }
+}
+
+/// The verified outcome for `peer`, with `session_valid_until` per ADR-017
+/// "Session validity and expiry". Saturating, so a large policy duration can
+/// never wrap below `now` (QUEUE Decisions in force). Proven by
+/// `session_valid_until_with_u64_max_policy_does_not_wrap` in
+/// `tests/client.rs` and `server_session_valid_until_with_u64_max_policy_does_not_wrap`
+/// in `tests/server.rs`.
+fn verified_outcome(fixed: &Fixed, peer: &NodeCertificate) -> Result<AuthOutcome, AuthError> {
+    let session_valid_until = fixed
+        .local
+        .valid_until()
+        .min(peer.valid_until)
+        .min(fixed.now.saturating_add(fixed.policy_max_session_duration));
+    let capability_codes = BoundedVec::new(peer.capabilities.clone()).map_err(limit_or_encoding)?;
+    Ok(AuthOutcome::verified(
+        peer.subject,
+        capability_codes,
+        fixed.now,
+        session_valid_until,
+    ))
 }
 
 /// Wraps the client's own signature into `AUTH_CONFIRM` (M3) and releases
 /// the outcome. The client transitions once the driver has written it
 /// (ADR-017 "Transition points").
 ///
-/// The signature must use `auth_algorithm` ("v1 validation rules" rule 2),
-/// proven by `local_signature_with_algorithm_other_than_auth_algorithm_is_unsupported_algorithm`,
-/// and fit `MAX_SIGNATURE_BYTES`, proven by
-/// `local_signature_of_129_bytes_is_limit_exceeded` (both in `tests/client.rs`).
-/// The machine does not verify its own signature; see the T3 run report.
+/// The signature checks are in `local_signature_list`.
 fn client_on_signature(
     signature: Signature,
     outcome: AuthOutcome,
 ) -> Result<(State, AuthOutput), AuthError> {
+    Ok((
+        State::Done,
+        AuthOutput::Authenticated {
+            final_message: Some(AuthConfirm {
+                signatures: local_signature_list(signature)?,
+            }),
+            outcome,
+        },
+    ))
+}
+
+/// The one-entry signature list for this node's own signature, as returned
+/// by the driver for the last [`SignRequest`].
+///
+/// The signature must use `auth_algorithm` ("v1 validation rules" rule 2),
+/// proven by `local_signature_with_algorithm_other_than_auth_algorithm_is_unsupported_algorithm`,
+/// and fit `MAX_SIGNATURE_BYTES`, proven by
+/// `local_signature_of_129_bytes_is_limit_exceeded` (both in `tests/client.rs`,
+/// with server mirrors `server_local_signature_with_algorithm_other_than_auth_algorithm_is_unsupported_algorithm`
+/// and `server_local_signature_of_129_bytes_is_limit_exceeded` in
+/// `tests/server.rs`). The machine does not verify its
+/// own signature; see the T3 run report.
+fn local_signature_list(
+    signature: Signature,
+) -> Result<BoundedVec<WireSignature, MAX_PROOF_SIGNATURES>, AuthError> {
     if signature.alg != AUTH_ALGORITHM {
         return Err(AuthError::UnsupportedAlgorithm(
             AlgorithmRejection::NotAuthAlgorithm {
@@ -234,26 +418,18 @@ fn client_on_signature(
     }
     let bytes =
         BoundedBytes::<MAX_SIGNATURE_BYTES>::new(signature.bytes).map_err(limit_or_encoding)?;
-    let signatures = BoundedVec::new(vec![WireSignature {
+    BoundedVec::new(vec![WireSignature {
         algorithm: signature.alg.as_u16(),
         signature: bytes,
     }])
-    .map_err(limit_or_encoding)?;
-    Ok((
-        State::Done,
-        AuthOutput::Authenticated {
-            final_message: Some(AuthConfirm { signatures }),
-            outcome,
-        },
-    ))
+    .map_err(limit_or_encoding)
 }
 
 /// Constructor checks shared by both roles: exact lengths of the driver's
 /// inputs ("Exact-length validation"), then the local certificate against
 /// the issuer key at `now` (QUEUE Decisions in force, T3 local certificate
-/// check). The local nonce is named `ClientNonce` because only the client
-/// constructor exists in Slice 4c.
-fn check_start(start: &AuthStart) -> Result<(), AuthError> {
+/// check). The local nonce is named for `role`.
+fn check_start(start: &AuthStart, role: Role) -> Result<(), AuthError> {
     exact_len(
         start.channel_binding.as_slice(),
         ExactLengthField::ChannelBinding,
@@ -261,7 +437,10 @@ fn check_start(start: &AuthStart) -> Result<(), AuthError> {
     )?;
     exact_len(
         start.local_nonce.as_slice(),
-        ExactLengthField::ClientNonce,
+        match role {
+            Role::Client => ExactLengthField::ClientNonce,
+            Role::Server => ExactLengthField::ServerNonce,
+        },
         NONCE_LEN,
     )?;
     start

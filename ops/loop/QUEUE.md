@@ -123,7 +123,7 @@ Base: 09dfd51. Harness commit 385188a, then workspace cargo fmt 09dfd51, which a
   exact-length 31/33). Each asserts the exact variant.
   Commit: feat(session): client authentication path
 
-- [ ] T4 Slice 4d: server path
+- [x] T4 Slice 4d: server path (commit: see log)
   Needs: T3
   Cite: same as T3
   Scope: crates/mw-session/src/**, crates/mw-session/tests/** (test-author)
