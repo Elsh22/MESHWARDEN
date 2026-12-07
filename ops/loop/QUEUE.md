@@ -96,7 +96,7 @@ Base: 09dfd51. Harness commit 385188a, then workspace cargo fmt 09dfd51, which a
   acceptable; flag it in the report).
   Commit: feat(session): AuthMachine API, AuthOutcome accessors, error taxonomy
 
-- [ ] T3 Slice 4c: client path
+- [x] T3 Slice 4c: client path (commit: see log)
   Needs: T2
   Start: an earlier iteration was cut off by the usage cap. Its uncommitted
   work is saved in ops/loop/runs/T3-wip.patch (auth.rs, local.rs, edits to

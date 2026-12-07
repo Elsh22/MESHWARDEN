@@ -7,12 +7,9 @@
 
 use mw_crypto::ed25519::PublicKey;
 use mw_crypto::{AlgId, Signature};
-use mw_proto::{
-    AuthConfirm, AuthInit, AuthResponse, BoundedBytes, MAX_AUTH_TRANSCRIPT_BYTES,
-    MAX_CERTIFICATE_WIRE_BYTES,
-};
+use mw_proto::{AuthConfirm, AuthInit, AuthResponse, BoundedBytes, MAX_AUTH_TRANSCRIPT_BYTES};
 
-use super::AuthOutcome;
+use super::{AuthOutcome, LocalCertificate};
 
 /// Which end of the TLS connection this machine speaks for. The client is the
 /// TLS initiator (ADR-017 "Authentication flow").
@@ -28,14 +25,15 @@ pub enum Role {
 /// binding, and the nonce are inputs because the machine reads no clock and
 /// draws no entropy (ADR-017 "Division of responsibility", INV-4).
 ///
+/// The role is not a field: the `AuthMachine` constructor names it.
+///
 /// No `Debug`: the channel binding is the TLS exporter value, and T8 gives
 /// that value a redacted `Debug` at its source.
 pub struct AuthStart {
-    pub role: Role,
-    /// This node's certificate, exactly as it will appear on the wire. It is
-    /// sent as-is and bound into the transcript as-is (ADR-017
-    /// `AuthTranscriptV1`: "Exact octets observed on the wire").
-    pub local_certificate: BoundedBytes<MAX_CERTIFICATE_WIRE_BYTES>,
+    /// This node's certificate. Its wire octets are sent as-is and bound into
+    /// the transcript as-is (ADR-017 `AuthTranscriptV1`: "Exact octets
+    /// observed on the wire").
+    pub local_certificate: LocalCertificate,
     /// Issuer public key for validating the peer certificate. It comes only
     /// from caller-supplied trusted material, never from the wire (INV-3).
     pub issuer_public_key: PublicKey,

@@ -13,21 +13,25 @@
 //! timer, and draws no entropy. The current time, the channel binding, and
 //! nonces are inputs supplied by the driver in [`AuthStart`].
 //!
-//! This module holds the machine's inputs ([`AuthStart`], [`AuthInput`]),
-//! outputs ([`AuthOutput`]), result ([`AuthOutcome`]), and errors
-//! ([`AuthError`]). The machine itself lands with the client and server
-//! paths (Slice 4c, 4d).
+//! This module holds the machine ([`AuthMachine`]), its inputs
+//! ([`AuthStart`], [`LocalCertificate`], [`AuthInput`]), outputs
+//! ([`AuthOutput`]), result ([`AuthOutcome`]), and errors ([`AuthError`]).
+//! The client role lands in Slice 4c, the server role in Slice 4d.
 //!
 //! `xtask/check-machine-purity.sh`, run by `xtask/gate.sh`, enforces the
 //! textual part of these rules on every `machine` source file.
 
+mod auth;
 mod error;
 mod events;
+mod local;
 mod outcome;
 
+pub use auth::AuthMachine;
 pub use error::{
     AlgorithmField, AlgorithmRejection, AuthError, CertificateFault, ExactLengthField,
     ViolationKind,
 };
 pub use events::{AuthInput, AuthMessage, AuthOutput, AuthStart, InputKind, Role, SignRequest};
+pub use local::LocalCertificate;
 pub use outcome::AuthOutcome;

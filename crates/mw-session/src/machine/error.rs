@@ -23,7 +23,9 @@ pub enum AuthError {
 
     /// Failure behavior: "Any size or count bound exceeded" and "`capabilities`
     /// exceeding `MAX_CERT_CAPABILITIES`" (Negative: "Certificate with 65
-    /// capabilities"), restricted to bounds inside a certificate.
+    /// capabilities"), for bounds inside the peer certificate, and for the
+    /// local signature fed back as [`AuthInput::Signature`](super::AuthInput)
+    /// when it exceeds `MAX_SIGNATURE_BYTES`.
     ///
     /// Certificates reach the machine as `BoundedBytes<MAX_CERTIFICATE_WIRE_BYTES>`,
     /// so the whole-certificate bound is enforced by the `mw-proto` message
@@ -31,7 +33,7 @@ pub enum AuthError {
     /// list over the bound fails `mw_proto::decode_exact`, whose
     /// `BoundExceeded` does not name the field (see `mw_identity::Error::Wire`),
     /// so neither does this variant.
-    #[error("certificate field declares {declared}; maximum is {max}")]
+    #[error("declared {declared}; maximum is {max}")]
     LimitExceeded { declared: usize, max: usize },
 
     /// Failure behavior: "Exact-length field with wrong length", "Empty,
@@ -72,6 +74,30 @@ pub enum AuthError {
     /// signature").
     #[error("peer authentication proof does not verify")]
     AuthProofInvalid,
+
+    /// LOCAL fault, not a peer error: this node's own certificate failed
+    /// `NodeCertificate::verify` against the supplied issuer key at the
+    /// supplied `now`. Raised only by the `AuthMachine` constructors, before
+    /// any message is produced (QUEUE Decisions in force, T3 local
+    /// certificate check). Not an ADR-017 Failure behavior row, which lists
+    /// peer failures only. The source is the `mw-identity` error unchanged.
+    /// Proven by `local_certificate_not_yet_valid_fails_start_with_local_certificate_invalid`,
+    /// `local_certificate_at_valid_until_fails_start_with_local_certificate_invalid`,
+    /// and `local_certificate_from_wrong_issuer_fails_start_with_local_certificate_invalid`
+    /// in `tests/client.rs`.
+    #[error("local certificate is not valid for this issuer at the supplied time")]
+    LocalCertificateInvalid(#[source] mw_identity::Error),
+
+    /// `AuthTranscriptV1` or an outbound message could not be built from
+    /// fields the machine had already validated. Not an ADR-017 row: no input
+    /// reaches it in v1, because every exact-length field is checked first,
+    /// the worst-case transcript is 4293 bytes against
+    /// `MAX_AUTH_TRANSCRIPT_BYTES` (8192), and the only size bound an input
+    /// can break is reported as [`LimitExceeded`](Self::LimitExceeded). It
+    /// exists so the machine returns an error instead of panicking if those
+    /// facts ever drift.
+    #[error("authentication data could not be encoded")]
+    Encoding(#[source] mw_proto::Error),
 }
 
 /// The rule broken in an [`AuthError::ProtocolViolation`].

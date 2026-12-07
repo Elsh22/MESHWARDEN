@@ -50,6 +50,22 @@ impl AuthOutcome {
         }
     }
 
+    /// Built by the machine after every check succeeded (ADR-017 "Division
+    /// of responsibility": a "verified `AuthOutcome`").
+    pub(super) fn verified(
+        peer_node_id: NodeId,
+        peer_capability_codes: BoundedVec<u16, MAX_CERT_CAPABILITIES>,
+        authenticated_at: u64,
+        session_valid_until: u64,
+    ) -> Self {
+        Self {
+            peer_node_id,
+            peer_capability_codes,
+            authenticated_at,
+            session_valid_until,
+        }
+    }
+
     /// The authenticated peer, equal to the subject of the verified peer
     /// certificate (ADR-017 "NodeId representation").
     pub fn peer_node_id(&self) -> NodeId {
