@@ -135,7 +135,7 @@ Base: 09dfd51. Harness commit 385188a, then workspace cargo fmt 09dfd51, which a
   peer NodeIds and capability sets.
   Commit: feat(session): server authentication path
 
-- [ ] T5 Slice 4e: adversarial matrix
+- [x] T5 Slice 4e: adversarial matrix (commit: see log)
   Needs: T4
   Cite: ADR-017 Testing obligations (Negative), Security invariants
   Scope: crates/mw-session/tests/** (test-author), crates/mw-session/src/**
