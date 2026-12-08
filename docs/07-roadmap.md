@@ -149,7 +149,7 @@ One row per row of ADR-017 §*Testing obligations*, as of the Repair (post-Slice
 | Out-of-order message; nonce reuse: `ProtocolViolation` | machine | Planned | None | Slice 4 |
 | Cumulative pre-auth bytes exceeding 16 384: `LimitExceeded` | driver | Planned | None | Slice 5 |
 | Post-`AUTH_CONFIRM` frame with invalid `AUTH_CONFIRM`: never processed | driver | Planned | None | Slice 5 |
-| `now >= session_valid_until`: `SessionExpired` | machine | Planned | None | Slice 4 |
+| `now >= session_valid_until`: `SessionExpired` | driver | Planned | None. ADR-017 "Division of responsibility" puts the operations that return it on `AuthenticatedSession`, which the driver builds (maintainer decision, T6 option A). | Slice 5 |
 | TLS 1.2 offered: refused before authentication | driver | Planned | None. `tls13_hello_frame_round_trips_over_duplex` (mw-transport) asserts TLS 1.3 was negotiated, not that TLS 1.2 is refused. | Slice 5 |
 | Resumption or 0-RTT enabled: configuration rejected | driver | Planned | None | Slice 5 |
 

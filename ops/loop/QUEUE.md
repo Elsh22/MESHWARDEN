@@ -155,7 +155,7 @@ Base: 09dfd51. Harness commit 385188a, then workspace cargo fmt 09dfd51, which a
   defect found this way.
   Commit: test(session): adversarial authentication matrix
 
-- [ ] T6 Slice 4f: expiry and structural closure
+- [x] T6 Slice 4f: expiry and structural closure (commit: see log)
   Needs: T5
   Cite: ADR-017 Session validity and expiry, Enforcement without an ambient
         clock, Testing obligations (Structural)
