@@ -41,12 +41,15 @@ Slice numbers are maintainer-confirmed. Rows without a slice number predate slic
 | `7fcf808`, `2ffba60`, `984e67c`, `7632c4c`, `bd20110` | Certificate capability and wire form (Slice 2 (2a/2b)) | Raw capability codes and validation hardening, subject-key point-validity coverage, discrimination-margin enforcement, certificate wire representation, field bounds checked before encode. Code comments label `7fcf808` as 2a and `7632c4c` as 2b. `2ffba60`, `984e67c`, and `bd20110` carry no label, so the group is not split. | ADR-017, `docs/spec/algorithm-registry.md` |
 | `e5a5501` | Authentication messages (Slice 3) | `AuthInit`, `AuthResponse`, `AuthConfirm`, and `AuthTranscriptV1`. Hello carries unknown algorithm codes. `MAX_HELLO_ALGS` allocated. | ADR-017 |
 | `3dac79a`, `65723e7`, and the roadmap commit that adds this row | Repair (post-Slice 3) | `tls_channel.rs` builds `Hello` from raw registry codes and compiles again. `Hello` bound pinned at `MAX_HELLO_ALGS + 1` with byte fixtures. Workspace build gate, slice numbering, obligation coverage, and the Hello placement decision recorded here. | ADR-017 |
+| `42f73e5`, `f2d20bd`, `002f398`, `0950e29`, `71adf3d`, `acf0d88`, and the roadmap commit that adds this row | mw-session::machine (Slice 4 (4a-4f)) | New `mw-session` crate and machine purity check (4a). Machine API, `AuthOutcome` accessors, and error taxonomy (4b). Client path (4c). Server path (4d). Adversarial matrix, no defects found (4e). Structural closure; `SessionExpired` moved to Slice 5 (4f). Slice report: `ops/loop/runs/SLICE-4-REPORT.md`. | ADR-017 |
 
 ## Current position
 
-This section is as of `09dfd51`, where ADR-017 is Revision 6. The Repair (post-Slice 3) slice has landed, and `09dfd51` applied `cargo fmt` across the workspace. `mw-proto` has the authentication messages and `AuthTranscriptV1`. `mw-identity` has the certificate wire form and verify ordering. `mw-transport` has the TLS channel. There is no `mw-session` crate. `crates/mw-session` is not in the workspace members list.
+This section is as of `acf0d88`, where ADR-017 is Revision 6. Slice 4 has landed. `mw-session` is a workspace member and holds `mw-session::machine`: a pure `AuthMachine` for both roles, `AuthOutcome`, and `AuthError`. It has no driver, no `AuthenticatedSession<S>`, and no I/O. `mw-proto` has the authentication messages and `AuthTranscriptV1`. `mw-identity` has the certificate wire form and verify ordering. `mw-transport` has the TLS channel but no channel-binding exporter yet. Slice 5 does not start until the maintainer decides the items in §*Open decisions* and in the Slice 4 report.
 
-## Next: Slice 4, mw-session::machine
+## Done: Slice 4, mw-session::machine
+
+Closed at `acf0d88`. Every row below is now in §*Testing obligation coverage*; rows Slice 4 could not close are marked Partial or Gap there with the reason. The text below is the scope as planned.
 
 Goal: the pure `AuthMachine`, per ADR-017 §*Division of responsibility*.
 
@@ -63,7 +66,8 @@ Tests: the ADR-017 §*Testing obligations* rows that are decidable at the machin
 - Algorithm mismatches.
 - Node id checks.
 - Out-of-order messages and nonce reuse.
-- `SessionExpired`.
+
+`SessionExpired` was in this list and moved to Slice 5: ADR-017 §*Division of responsibility* puts the operations that return it on `AuthenticatedSession`, which the driver builds.
 
 Rows that need a real stream or a TLS configuration belong to Slice 5, listed in §*Then*.
 
@@ -78,7 +82,7 @@ Exit criteria: every machine-level row has a named test. Each negative test asse
 
 ## Then
 
-**Slice 5: `mw-session::driver` (async).** Owns `Unauthenticated<S>`, the pre-authentication bounds, and the driver-level rows from §*Next: Slice 4, mw-session::machine*: cumulative pre-auth bytes exceeding 16 384, a post-`AUTH_CONFIRM` frame with an invalid `AUTH_CONFIRM`, TLS 1.2 offered, and resumption or 0-RTT enabled (ADR-017 §*Testing obligations*). Binds the rule that the violation channel is never held across `.await` (ADR-017 §*Bounded-decode doctrine*).
+**Slice 5: `mw-session::driver` (async).** Next, once the maintainer decisions are made. Owns `Unauthenticated<S>`, `AuthenticatedSession<S>`, the pre-authentication bounds, and the driver-level rows: cumulative pre-auth bytes exceeding 16 384, a post-`AUTH_CONFIRM` frame with an invalid `AUTH_CONFIRM`, an operation with `now >= session_valid_until` returning `SessionExpired`, TLS 1.2 offered, and resumption or 0-RTT enabled (ADR-017 §*Testing obligations*). It also owns the rows marked Slice 5 in §*Testing obligation coverage*. Binds the rule that the violation channel is never held across `.await` (ADR-017 §*Bounded-decode doctrine*).
 
 **After Slice 5.** Revisit `Unauthenticated<S>` API narrowing once the driver's access pattern is proven (ADR-017 §*Revisit triggers*).
 
@@ -86,27 +90,29 @@ Exit criteria: every machine-level row has a named test. Each negative test asse
 
 ## Testing obligation coverage
 
-One row per row of ADR-017 §*Testing obligations*, as of the Repair (post-Slice 3) slice.
+One row per row of ADR-017 §*Testing obligations*, as of the Slice 4 close-out (`acf0d88`). Machine-level tests are in `crates/mw-session/tests/` (`client.rs`, `server.rs`, `adversarial.rs`, `api.rs`).
 
 - Level: where the cited evidence sits, or where the row will be tested if there is none. decode is `mw-proto`, identity is `mw-identity`, machine is Slice 4, driver is Slice 5.
 - Covered: a named test asserts the variant or property the row names. Owner is Done.
 - Partial: a test asserts a lower-level variant (for example `BoundExceeded` where the row names `LimitExceeded`), or covers only part of the row. Owner is the slice that maps it to the session error.
 - Planned: no evidence yet; Owner is the slice that will add it.
-- Gap: no test and no owner.
-- Owner for Partial rows follows ADR-017 §*Division of responsibility*: the machine "consumes validated inputs", and the driver "performs framed I/O under the pre-authentication bounds". So `ProtocolViolation`, `UnsupportedAlgorithm`, and validity rows go to Slice 4; `LimitExceeded`, `MalformedMessage`, `MalformedCertificate`, and `UnknownMessageType` rows go to Slice 5.
+- Gap: no test, and no slice owns the row. Owner is None, or `T9 memo` when the row waits on a maintainer decision.
+- Owner `T9 memo` also marks Partial rows that no v1 slice can close, because the v1 machine cannot reach the failing case. `T9 memo` is the loop's decision memo (`ops/loop/runs/DECISION-MEMO.md`); the maintainer decides these rows in an ADR-017 revision.
+- ADR-017 says each Negative row "must close the channel". Closing the channel is a driver action (Slice 5). At machine level, a Negative row is Covered when the named error is asserted and the machine is terminal afterwards: every later input is `ProtocolViolation(UnexpectedInput)`. Structurally, `handle` sets the state to `Failed` before any handler runs (`crates/mw-session/src/machine/auth.rs`); the tests sample one rejection per input stage: `valid_response_after_rejected_response_is_unexpected_input`, `correct_signature_after_rejected_signature_is_unexpected_input`, `valid_auth_init_after_rejected_auth_init_is_unexpected_input`, `correct_server_signature_after_rejected_signature_is_unexpected_input`, and `valid_auth_confirm_after_rejected_auth_confirm_is_unexpected_input` (mw-session).
+- Owner for Partial rows follows ADR-017 §*Division of responsibility*: the machine "consumes validated inputs", and the driver "performs framed I/O under the pre-authentication bounds". So `ProtocolViolation`, `UnsupportedAlgorithm`, and validity rows go to Slice 4. Certificate decode and validation errors, including `MalformedCertificate` and `LimitExceeded` from certificate bounds, are also machine-level (maintainer reading of ADR-017 §*Division of responsibility*, recorded in `ops/loop/QUEUE.md` "Decisions in force"). `LimitExceeded` for message and pre-auth bounds, `MalformedMessage`, and `UnknownMessageType` rows go to Slice 5.
 
 **Positive**
 
 | Obligation | Level | Status | Evidence | Owner |
 |---|---|---|---|---|
-| Mutual authentication over `tokio::io::duplex` reaches `AuthenticatedSession` with correct peer `NodeId` and capabilities | driver | Planned | None | Slice 5 |
+| Mutual authentication over `tokio::io::duplex` reaches `AuthenticatedSession` with correct peer `NodeId` and capabilities | driver | Partial | `full_client_server_run_yields_matching_peer_node_ids_and_capability_sets` (mw-session) runs both machines in memory and checks peer `NodeId`s and capability sets. No duplex stream and no `AuthenticatedSession` yet. | Slice 5 |
 | `AuthTranscriptV1` golden vector | decode | Covered | `auth_transcript_v1_golden_vector_is_permanently_frozen` (mw-proto) | Done |
 | `certificate_signing_bytes` golden vectors unchanged | identity | Covered | `golden_vector_canonical_form_and_node_id_are_unchanged` (mw-identity) | Done |
 | `certificate_wire_bytes` round-trips; re-encode equals original | identity | Covered | `wire_golden_vector_decodes_and_reencodes_identically`, `sign_to_wire_from_wire_verify_round_trip_preserves_signing_bytes` (mw-identity) | Done |
 | Exporter is 32 bytes, deterministic within a session, distinct across sessions | driver | Gap | None | None |
 | Certificate with `MAX_CERT_CAPABILITIES` capabilities encodes within `MAX_CERTIFICATE_WIRE_BYTES` | identity | Covered | `sixty_four_capabilities_encode_within_wire_byte_budget` (mw-identity) | Done |
 | Unknown capability code round-trips the wire form; signing bytes unchanged | identity | Covered | `unknown_capability_code_survives_wire_decode_and_reencodes`, `unknown_capability_code_signing_bytes_indifferent_to_resolvability` (mw-identity) | Done |
-| `has_capability` correct for a known code alongside an unknown code | identity | Covered | `has_capability_searches_raw_codes_with_unknown_present` (mw-identity) | Done |
+| `has_capability` correct for a known code alongside an unknown code | identity | Covered | `has_capability_searches_raw_codes_with_unknown_present` (mw-identity). On `AuthOutcome`: `has_capability_true_for_known_code_alongside_unknown_code`, `has_capability_false_for_absent_known_code_alongside_unknown_code` (mw-session) | Done |
 | `Hello` with an unknown algorithm code is accepted | decode | Covered | `unknown_hello_algorithm_code_is_accepted` (mw-proto) | Done |
 | `Hello` with exactly `MAX_HELLO_ALGS` codes round-trips | decode | Covered | `encode_decode_symmetry_at_bound_edges`, `hello_bound_plus_one_is_rejected_at_exact_edge` (mw-proto) | Done |
 | `AuthTranscriptV1` worst case pinned at 4293 bytes | decode | Covered | `auth_transcript_worst_case_fits_max_auth_transcript_bytes` (mw-proto) | Done |
@@ -115,38 +121,38 @@ One row per row of ADR-017 §*Testing obligations*, as of the Repair (post-Slice
 
 | Obligation | Level | Status | Evidence | Owner |
 |---|---|---|---|---|
-| Reflection: rejected on `role` | machine | Planned | None | Slice 4 |
-| Cross-session replay: rejected on `channel_binding` | machine | Planned | None | Slice 4 |
-| MITM relay: rejected on `channel_binding` | machine | Planned | None | Slice 4 |
-| Role confusion: rejected | machine | Planned | None. `transcript_role_accepts_client_and_server_rejects_others` (mw-proto) tests the role byte decode, not role confusion. | Slice 4 |
-| Unknown-key-share: rejected | machine | Planned | None | Slice 4 |
-| Certificate outside validity: `PeerCertificateNotValidAt` | identity | Partial | `certificate_is_expired_at_and_after_valid_until`, `certificate_is_not_yet_valid_before_valid_from` (mw-identity) assert `Expired` and `NotYetValid` | Slice 4 |
-| Wrong-but-valid issuer key: `IssuerKeyMismatch`, not `BadSignature` | identity | Covered | `wrong_issuer_key_fails_as_issuer_mismatch_not_bad_signature`, `expired_certificate_with_wrong_issuer_reports_issuer_mismatch` (mw-identity) | Done |
-| Subject mismatch: `SubjectKeyMismatch` | identity | Covered | `subject_key_mismatch_is_rejected_by_sign_and_verify` (mw-identity) | Done |
-| Tampered proof signature: `AuthProofInvalid` | machine | Planned | None. `tampered_signature_bytes_fail_as_bad_signature` (mw-identity) covers the certificate signature, not the proof. | Slice 4 |
-| Empty signature list: `ProtocolViolation` | machine | Planned | None. `auth_confirm_empty_signature_list_decodes_successfully` (mw-proto) shows decode accepts it, so rejection belongs to the machine. | Slice 4 |
-| Two signatures: `ProtocolViolation` | machine | Planned | None. `auth_response_two_signatures_decodes_successfully` (mw-proto) shows decode accepts it. | Slice 4 |
-| Duplicate algorithm codes: `ProtocolViolation` | machine | Planned | None | Slice 4 |
-| Unknown algorithm code: `UnsupportedAlgorithm` | decode | Partial | `alg_from_u16_rejects_unknown_code` (mw-proto) asserts `UnknownAlgorithm(0x00FF)` | Slice 4 |
-| Unknown signature algorithm code: `UnsupportedAlgorithm` | decode | Partial | `unknown_wire_signature_algorithm_is_rejected_with_code` (mw-proto) and `unknown_signature_algorithm_code_is_rejected_with_code` (mw-identity) assert `UnknownAlgorithm` | Slice 4 |
+| Reflection: rejected on `role` | machine | Covered | `server_proof_reflected_back_to_server_as_auth_confirm_is_rejected_on_role`, `client_proof_reflected_back_to_client_as_auth_response_is_rejected_on_role` (control differs only in the role byte), `server_proof_reflected_between_distinct_identities_is_auth_proof_invalid` (mw-session) | Done |
+| Cross-session replay: rejected on `channel_binding` | machine | Covered | `auth_response_replayed_into_session_with_other_binding_is_rejected_on_channel_binding`, `auth_confirm_replayed_into_session_with_other_binding_is_rejected_on_channel_binding` (mw-session) | Done |
+| MITM relay: rejected on `channel_binding` | machine | Covered | `mitm_relayed_auth_response_across_bindings_is_rejected_by_client`, `mitm_relayed_auth_confirm_across_bindings_is_rejected_by_server` (mw-session) | Done |
+| Role confusion: rejected | machine | Covered | `server_proof_signed_in_client_role_is_rejected_by_client`, `client_proof_signed_in_server_role_is_rejected_by_server` (mw-session) | Done |
+| Unknown-key-share: rejected | machine | Covered | `attacker_certificate_with_proof_naming_honest_server_is_rejected_by_client`, `attacker_proof_naming_honest_server_node_id_only_is_rejected_by_client`, `attacker_certificate_with_honest_server_proof_is_rejected_by_client`, `attacker_certificate_with_proof_naming_honest_client_is_rejected_by_server`, `attacker_proof_naming_honest_client_node_id_only_is_rejected_by_server`, `attacker_certificate_with_honest_client_proof_is_rejected_by_server` (mw-session). Only the node id field is isolated by a control; no test isolates the certificate field alone. | Done |
+| Certificate outside validity: `PeerCertificateNotValidAt` | machine | Covered | `peer_certificate_not_yet_valid_is_not_valid_at`, `peer_certificate_at_exactly_valid_until_is_not_valid_at`, `client_certificate_not_yet_valid_is_not_valid_at`, `client_certificate_at_exactly_valid_until_is_not_valid_at` (mw-session). Lower level: `certificate_is_expired_at_and_after_valid_until`, `certificate_is_not_yet_valid_before_valid_from` (mw-identity). | Done |
+| Wrong-but-valid issuer key: `IssuerKeyMismatch`, not `BadSignature` | machine | Covered | `peer_certificate_from_wrong_but_valid_issuer_is_issuer_key_mismatch`, `expired_peer_certificate_from_wrong_issuer_is_issuer_key_mismatch`, `client_certificate_from_wrong_but_valid_issuer_is_issuer_key_mismatch`, `expired_client_certificate_from_wrong_issuer_is_issuer_key_mismatch` (mw-session). Lower level: `wrong_issuer_key_fails_as_issuer_mismatch_not_bad_signature`, `expired_certificate_with_wrong_issuer_reports_issuer_mismatch` (mw-identity). | Done |
+| Subject mismatch: `SubjectKeyMismatch` | machine | Covered | `peer_certificate_subject_not_derived_from_its_key_is_subject_key_mismatch`, `client_certificate_subject_not_derived_from_its_key_is_subject_key_mismatch` (mw-session). Lower level: `subject_key_mismatch_is_rejected_by_sign_and_verify` (mw-identity). | Done |
+| Tampered proof signature: `AuthProofInvalid` | machine | Covered | `tampered_proof_signature_is_auth_proof_invalid`, `proof_signed_by_key_other_than_server_certificate_key_is_auth_proof_invalid`, `tampered_confirm_proof_is_auth_proof_invalid`, `confirm_proof_signed_by_key_other_than_client_certificate_key_is_auth_proof_invalid` (mw-session) | Done |
+| Empty signature list: `ProtocolViolation` | machine | Covered | `empty_proof_signature_list_is_protocol_violation`, `empty_confirm_signature_list_is_protocol_violation` (mw-session) | Done |
+| Two signatures: `ProtocolViolation` | machine | Covered | `two_proof_signatures_with_distinct_codes_is_protocol_violation`, `two_confirm_signatures_with_distinct_codes_is_protocol_violation` (mw-session) | Done |
+| Duplicate algorithm codes: `ProtocolViolation` | machine | Covered | `duplicate_proof_signature_algorithm_codes_is_protocol_violation`, `duplicate_confirm_signature_algorithm_codes_is_protocol_violation` (mw-session) | Done |
+| Unknown algorithm code: `UnsupportedAlgorithm` | machine | Covered | `unknown_proof_signature_algorithm_code_is_unsupported_algorithm`, `unknown_confirm_proof_algorithm_code_is_unsupported_algorithm` (mw-session). Lower level: `alg_from_u16_rejects_unknown_code` (mw-proto). | Done |
+| Unknown signature algorithm code: `UnsupportedAlgorithm` | machine | Covered | `unknown_peer_certificate_signature_algorithm_code_is_unsupported_algorithm`, `unknown_client_certificate_signature_algorithm_code_is_unsupported_algorithm` (mw-session), the certificate signature side. Lower level: `unknown_wire_signature_algorithm_is_rejected_with_code` (mw-proto), `unknown_signature_algorithm_code_is_rejected_with_code` (mw-identity). | Done |
 | Certificate `public_key` not a well-formed Ed25519 point: rejected by `sign` and `verify` with a typed error | identity | Covered | `subject_public_key_invalid_point_rejected_by_sign_and_verify`, `subject_public_key_of_wrong_length_rejected_by_sign_and_verify` (mw-identity) assert `MalformedSubjectPublicKey` | Done |
 | `NodeId` with non-zero trailing bits: rejected | identity | Covered | `node_id_rejects_nonzero_trailing_bits` (mw-identity) | Done |
 | `NodeId` lowercase input: rejected | identity | Covered | `node_id_rejects_lowercase_input` (mw-identity) | Done |
 | Resolved-subset accessor omits an unknown capability code; raw accessor includes it | identity | Covered | `capability_codes_includes_unknown_known_capabilities_omits_it` (mw-identity) | Done |
-| Signature algorithm ≠ `auth_algorithm`: `UnsupportedAlgorithm` | machine | Planned | None | Slice 4 |
-| Signature algorithm ≠ certificate key algorithm: `UnsupportedAlgorithm` | machine | Partial | `mismatched_alg_id_is_rejected` (mw-crypto) asserts `AlgMismatch` at the primitive. mw-crypto has no level in this table. | Slice 4 |
-| Node id unparseable: `ProtocolViolation` | identity | Partial | `malformed_node_id_strings_are_rejected` (mw-identity) asserts `MalformedNodeId` | Slice 4 |
-| Node id ≠ certificate subject: `ProtocolViolation` | machine | Planned | None | Slice 4 |
-| Exact-length field with 31 or 33 bytes: `ProtocolViolation` | decode | Partial | `transcript_exact_length_fields_reject_len_minus_one_and_plus_one`, `auth_init_encode_rejects_non_exact_nonce` (mw-proto) assert `ExactLength` | Slice 4 |
-| Certificate with 65 capabilities: `LimitExceeded` | identity | Partial | `capability_count_bound_enforced_in_sign_and_verify` asserts `TooManyCapabilities`; `declared_capability_count_one_over_max_with_bytes_present_is_bound_exceeded` asserts `Wire(BoundExceeded)` (mw-identity) | Slice 5 |
-| Certificate exceeding `MAX_CERTIFICATE_WIRE_BYTES`: `LimitExceeded` | identity | Partial | `twenty_forty_nine_bytes_of_garbage_is_wire_too_large_not_parse_error` (mw-identity) asserts `WireTooLarge`; `declared_certificate_length_above_max_is_bound_exceeded` (mw-proto) asserts `BoundExceeded` | Slice 5 |
+| Signature algorithm ≠ `auth_algorithm`: `UnsupportedAlgorithm` | machine | Covered | `proof_signature_algorithm_other_than_auth_algorithm_is_unsupported_algorithm`, `confirm_proof_algorithm_other_than_auth_algorithm_is_unsupported_algorithm` (mw-session). The local signature returned to the machine: `local_signature_with_algorithm_other_than_auth_algorithm_is_unsupported_algorithm`, `server_local_signature_with_algorithm_other_than_auth_algorithm_is_unsupported_algorithm`. | Done |
+| Signature algorithm ≠ certificate key algorithm: `UnsupportedAlgorithm` | machine | Partial | Unreachable at machine level in v1: `auth_algorithm` and the certificate key algorithm are both Ed25519, so the `auth_algorithm` check fires first. Lower level: `mismatched_alg_id_is_rejected` (mw-crypto) asserts `AlgMismatch` at the primitive. | T9 memo |
+| Node id unparseable: `ProtocolViolation` | identity | Partial | Unreachable at machine level in v1: node ids never travel on the wire and both come from certificate subjects (maintainer decision in `ops/loop/QUEUE.md` "Decisions in force", awaiting an ADR-017 revision). Lower level: `malformed_node_id_strings_are_rejected` (mw-identity) asserts `MalformedNodeId`. | T9 memo |
+| Node id ≠ certificate subject: `ProtocolViolation` | machine | Gap | None, and none can be written in v1: both node ids are taken from certificate subjects (maintainer decision in `ops/loop/QUEUE.md` "Decisions in force", awaiting an ADR-017 revision). The machine still runs the check. | T9 memo |
+| Exact-length field with 31 or 33 bytes: `ProtocolViolation` | machine | Partial | 31 bytes: `server_nonce_of_31_bytes_is_exact_length_violation`, `client_nonce_of_31_bytes_in_init_is_exact_length_violation`, `channel_binding_of_31_bytes_is_exact_length_violation_at_start`, `local_nonce_of_31_bytes_is_client_nonce_exact_length_violation_at_start`, `server_channel_binding_of_31_bytes_is_exact_length_violation_at_start`, `server_local_nonce_of_31_bytes_is_server_nonce_exact_length_violation_at_start` (mw-session). 33 bytes cannot reach the machine: `thirty_three_byte_nonce_is_not_constructible_as_machine_input` (mw-session); decode rejects it, `transcript_exact_length_fields_reject_len_minus_one_and_plus_one`, `auth_init_encode_rejects_non_exact_nonce` (mw-proto). The driver maps the 33-byte decode error. | Slice 5 |
+| Certificate with 65 capabilities: `LimitExceeded` | machine | Covered | `peer_certificate_with_65_capabilities_is_limit_exceeded`, `client_certificate_with_65_capabilities_is_limit_exceeded` (mw-session) assert `LimitExceeded { declared: 65, max: 64 }` with a 64-capability control. | Done |
+| Certificate exceeding `MAX_CERTIFICATE_WIRE_BYTES`: `LimitExceeded` | identity | Partial | Cannot reach the machine: `certificate_over_wire_bound_is_not_constructible_as_machine_input` (mw-session). `twenty_forty_nine_bytes_of_garbage_is_wire_too_large_not_parse_error` (mw-identity) asserts `WireTooLarge`; `declared_certificate_length_above_max_is_bound_exceeded` (mw-proto) asserts `BoundExceeded`. The driver maps the message decode error. | Slice 5 |
 | Each message exceeding its payload bound: `LimitExceeded` | decode | Partial | `input_above_max_auth_bytes_is_message_too_large_before_parsing` (mw-proto) asserts `MessageTooLarge` for `AuthInit`, `AuthResponse`, `AuthConfirm`; `oversized_payload_declaration_is_rejected` (mw-proto) asserts `PayloadTooLarge` at the frame | Slice 5 |
 | Tiny input declaring an enormous vector length: rejected promptly, no oversized allocation | decode | Covered | mw-proto: `vec_tiny_input_with_enormous_declared_count_is_rejected_promptly`, `bytes_tiny_input_with_enormous_declared_len_is_rejected_promptly`, `hello_enormous_declared_alg_count_allocates_nothing_large`, `auth_init_enormous_declared_certificate_len_allocates_nothing_large`, `auth_confirm_enormous_declared_signature_count_allocates_nothing_large`. mw-identity: `enormous_declared_capability_count_allocates_nothing_large` and the other `enormous_declared_*` tests. No `AuthResponse`-specific test; it uses the same bounded types. | Done |
-| Non-canonical certificate encoding: `MalformedCertificate` | identity | Partial | `overlong_varint_in_capability_count_is_non_canonical`, `overlong_varint_in_timestamp_is_non_canonical` (mw-identity) assert `NonCanonicalEncoding` | Slice 5 |
+| Non-canonical certificate encoding: `MalformedCertificate` | machine | Covered | `non_canonical_peer_certificate_encoding_is_malformed_certificate`, `non_canonical_client_certificate_encoding_is_malformed_certificate` (mw-session) assert `MalformedCertificate(NonCanonicalEncoding)`. Lower level: `overlong_varint_in_capability_count_is_non_canonical`, `overlong_varint_in_timestamp_is_non_canonical` (mw-identity). | Done |
 | Trailing bytes after any message: `MalformedMessage` | decode | Partial | `one_trailing_byte_is_trailing_bytes_not_non_canonical` (mw-proto, `AuthConfirm`), `hello_from_bytes_rejects_trailing_bytes` (mw-proto), `decode_exact_rejects_one_trailing_byte` (mw-proto) assert `TrailingBytes`. No `AuthInit` or `AuthResponse` trailing-byte test. | Slice 5 |
 | Unknown message code: `UnknownMessageType`, no panic | decode | Partial | `message_type_codes_and_from_u16_are_exhaustive` (mw-proto) asserts `MessageType::from_u16(0xFFFF)` is `None` | Slice 5 |
 | Message code `0x0000`: rejected | decode | Partial | `message_type_codes_and_from_u16_are_exhaustive` (mw-proto) asserts `MessageType::from_u16(0x0000)` is `None`. Nothing rejects a frame yet. | Slice 5 |
-| Out-of-order message; nonce reuse: `ProtocolViolation` | machine | Planned | None | Slice 4 |
+| Out-of-order message; nonce reuse: `ProtocolViolation` | machine | Covered | Out-of-order: `out_of_order_inputs_before_response_are_unexpected_input`, `out_of_order_inputs_before_auth_init_are_unexpected_input`, `own_auth_init_reflected_to_client_is_unexpected_input`, `own_auth_response_reflected_to_server_is_unexpected_input`, `auth_confirm_before_auth_response_is_unexpected_input`, `messages_replayed_after_completion_are_unexpected_input`. Nonce reuse: `server_nonce_equal_to_client_nonce_is_nonce_reuse`, `client_nonce_equal_to_server_local_nonce_is_nonce_reuse`, `relay_echoing_client_nonce_as_server_nonce_is_nonce_reuse`, `relay_rewriting_client_nonce_to_server_nonce_is_nonce_reuse` (mw-session). Per connection only; replay across connections is the `channel_binding` rows. | Done |
 | Cumulative pre-auth bytes exceeding 16 384: `LimitExceeded` | driver | Planned | None | Slice 5 |
 | Post-`AUTH_CONFIRM` frame with invalid `AUTH_CONFIRM`: never processed | driver | Planned | None | Slice 5 |
 | `now >= session_valid_until`: `SessionExpired` | driver | Planned | None. ADR-017 "Division of responsibility" puts the operations that return it on `AuthenticatedSession`, which the driver builds (maintainer decision, T6 option A). | Slice 5 |
@@ -159,10 +165,10 @@ One row per row of ADR-017 §*Testing obligations*, as of the Repair (post-Slice
 |---|---|---|---|---|
 | `cargo tree -p mw-transport --depth 1` has no `mw-crypto`, `mw-identity`, or `mw-session` edge | structural | Covered | Run in the Repair (post-Slice 3) slice report; output empty. Manual, not automated. | Done |
 | `cargo tree -p mw-transport` has no `aws-lc` or `ring` | structural | Covered | Run in the Repair (post-Slice 3) slice report; output empty. Manual, not automated. | Done |
-| `cargo tree -p mw-session` has no `aws-lc` or `ring` | structural | Planned | None; crate does not exist | Slice 4 |
-| `cargo tree -p mw-session --depth 1` has no `mw-trust` | structural | Planned | None; crate does not exist | Slice 4 |
-| No clock read, socket, timer, or sleep in `mw-session::machine` | structural | Planned | None | Slice 4 |
-| No private key type reachable from `AuthMachine` | structural | Planned | None | Slice 4 |
+| `cargo tree -p mw-session` has no `aws-lc` or `ring` | structural | Covered | Run in the Slice 4 report; output empty. Manual, not automated. | Done |
+| `cargo tree -p mw-session --depth 1` has no `mw-trust` | structural | Covered | Run in the Slice 4 report; output empty (direct dependencies are `mw-crypto`, `mw-identity`, `mw-proto`, `thiserror`). Manual, not automated. | Done |
+| No clock read, socket, timer, or sleep in `mw-session::machine` | structural | Covered | `xtask/check-machine-purity.sh` scans every `machine*.rs` file and `machine/` directory under `crates/mw-session/src`. `xtask/gate.sh` runs it and its `--self-test`. It is a text lint; its known limits are listed in `ops/loop/runs/SLICE-4-REPORT.md` "Open questions". | Done |
+| No private key type reachable from `AuthMachine` | structural | Partial | `xtask/check-machine-purity.sh` bans the private key type names of `mw-crypto` and `mw-identity`, plus a manual reachability audit in `ops/loop/runs/T6.md` section 4. No compile-time proof, and the script is a denylist: a private key type added later under a new name is not caught. | T9 memo |
 | No fixed-size crypto array in any `mw-proto` wire or spec structure | structural | Covered | `xtask/check-no-fixed-crypto-arrays.sh` fails on any `[u8; N]` array type outside comments and string or char literals in `crates/mw-proto/src`. Its self-test includes non-array `u8;` controls. `xtask/gate.sh` runs it and its `--self-test`. | Done |
 
 **Outside ADR-017's list**
@@ -171,7 +177,7 @@ One row per row of ADR-017 §*Testing obligations*, as of the Repair (post-Slice
 |---|---|---|---|---|
 | `Hello` at `MAX_HELLO_ALGS + 1` rejected as `BoundExceeded { declared: 65, max: 64 }` on construct and decode | decode | Covered | `hello_bound_plus_one_is_rejected_at_exact_edge` (mw-proto) | Done |
 
-Counts over the 55 ADR-017 rows: 19 Covered, 13 Partial, 22 Planned, 1 Gap.
+Counts over the 55 ADR-017 rows: 38 Covered, 10 Partial, 5 Planned, 2 Gap.
 
 ## Open decisions
 

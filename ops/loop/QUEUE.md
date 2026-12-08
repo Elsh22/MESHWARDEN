@@ -173,7 +173,7 @@ Base: 09dfd51. Harness commit 385188a, then workspace cargo fmt 09dfd51, which a
   and that no private-key type is reachable from AuthMachine.
   Commit: test(session): structural closure; SessionExpired moves to Slice 5
 
-- [ ] T7 Slice 4 close-out
+- [x] T7 Slice 4 close-out (commit: see log)
   Needs: T6
   Cite: docs-discipline.mdc; roadmap "Testing obligation coverage"
   Scope: docs/07-roadmap.md, ops/loop/runs/SLICE-4-REPORT.md
