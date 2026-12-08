@@ -10,6 +10,7 @@ use rustls::{ClientConfig, ServerConfig};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, ReadBuf};
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
+use crate::binding::{self, ChannelBinding};
 use crate::verify::AcceptAnyServerCert;
 use crate::{Error, Result, install_default_provider};
 
@@ -32,6 +33,26 @@ impl<S> Unauthenticated<S> {
     /// whatever the caller does with it.
     pub fn into_inner(self) -> S {
         self.0
+    }
+}
+
+impl<IO> Unauthenticated<tokio_rustls::client::TlsStream<IO>> {
+    /// The ADR-017 §Channel binding exporter value for this TLS session:
+    /// `export_keying_material` with `mw_proto::EXPORTER_LABEL_V1`, context
+    /// `None`, exactly 32 bytes. Equal to the server's value for the same
+    /// session (`client_and_server_derive_identical_binding_within_one_session`),
+    /// stable across calls (`repeated_export_is_deterministic_within_a_session`),
+    /// distinct across sessions (`binding_differs_across_independent_sessions`).
+    pub fn channel_binding(&self) -> Result<ChannelBinding> {
+        binding::export(self.0.get_ref().1)
+    }
+}
+
+impl<IO> Unauthenticated<tokio_rustls::server::TlsStream<IO>> {
+    /// Server-side counterpart of the client `channel_binding`; same label,
+    /// context, and length (ADR-017 §Channel binding).
+    pub fn channel_binding(&self) -> Result<ChannelBinding> {
+        binding::export(self.0.get_ref().1)
     }
 }
 

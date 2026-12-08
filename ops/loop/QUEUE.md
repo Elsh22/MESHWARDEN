@@ -184,7 +184,7 @@ Base: 09dfd51. Harness commit 385188a, then workspace cargo fmt 09dfd51, which a
   found, every flagged choice, open questions).
   Commit: docs(roadmap): close Slice 4
 
-- [ ] T8 Transport: channel-binding exporter
+- [x] T8 Transport: channel-binding exporter (commit: see log)
   Needs: T7
   Cite: ADR-017 Channel binding, Status of the exporter value, Crate ownership
         (mw-transport row), Testing obligations (Positive: exporter row)

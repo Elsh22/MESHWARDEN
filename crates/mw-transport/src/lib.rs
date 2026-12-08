@@ -14,16 +14,19 @@
 //! [`channel::accept`] is wrapped in the [`channel::Unauthenticated`]
 //! marker type.
 //!
-//! Also deferred to slice 2 / ADR-017: mutual client authentication, channel
-//! binding (exported keying material), real TCP sockets, session/replay
-//! handling. This crate declares no direct dependency on `mw-crypto` or
-//! `mw-identity` (`mw-crypto` is still reachable transitively through
+//! Channel binding (ADR-017 §Channel binding) is exported here as
+//! [`binding::ChannelBinding`] via `Unauthenticated::channel_binding`.
+//! Still deferred: mutual authentication (mw-session driver), real TCP
+//! sockets, session/replay handling. This crate declares no direct
+//! dependency on `mw-crypto` or `mw-identity` (`mw-crypto` is still reachable transitively through
 //! `mw-proto`, which carries `AlgId` — an ADR-007-sanctioned edge).
 
+pub mod binding;
 pub mod channel;
 pub mod devcert;
 pub mod verify;
 
+pub use binding::{CHANNEL_BINDING_LEN, ChannelBinding};
 pub use channel::{FramedChannel, Unauthenticated, accept, client_config, connect, server_config};
 
 /// Installs `rustls-rustcrypto` as the process-default rustls
@@ -55,6 +58,16 @@ pub enum Error {
     /// Slice-1 throwaway certificate generation failed ([`devcert`]).
     #[error("throwaway certificate generation failed: {0}")]
     DevCert(String),
+    /// rustls refused the exporter (e.g. handshake not complete). ADR-017
+    /// §Failure behavior row "Exporter unavailable or wrong length".
+    #[error("TLS exporter channel binding unavailable")]
+    ChannelBindingUnavailable(#[source] rustls::Error),
+    /// The exporter returned a length other than 32. Same ADR-017 row as
+    /// `ChannelBindingUnavailable`. Unreachable through rustls today (the
+    /// output buffer is allocated at 32 bytes); kept so the exact-length
+    /// check never panics.
+    #[error("TLS exporter returned {actual} bytes, expected {expected}")]
+    ChannelBindingLength { expected: usize, actual: usize },
 }
 
 pub type Result<T> = core::result::Result<T, Error>;
