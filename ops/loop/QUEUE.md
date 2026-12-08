@@ -201,7 +201,7 @@ Base: 09dfd51. Harness commit 385188a, then workspace cargo fmt 09dfd51, which a
   Roadmap: flip the exporter coverage row to Covered with test names.
   Commit: feat(transport): TLS exporter channel binding per ADR-017
 
-- [ ] T9 Decision memo, then stop
+- [x] T9 Decision memo, then stop (commit: see log)
   Needs: T8
   Scope: ops/loop/runs/DECISION-MEMO.md only
   Do: write a memo for the maintainer covering, with ADR quotes and
