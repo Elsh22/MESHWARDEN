@@ -159,12 +159,19 @@ Base: 09dfd51. Harness commit 385188a, then workspace cargo fmt 09dfd51, which a
   Needs: T5
   Cite: ADR-017 Session validity and expiry, Enforcement without an ambient
         clock, Testing obligations (Structural)
-  Scope: crates/mw-session/**
-  Do/Tests: session_valid_until is the min of the three ADR terms (a test per
-  term being the minimum); an operation with now >= session_valid_until ->
-  SessionExpired (test at exactly equal). Confirm the purity script covers the
-  final machine code and that no private-key type is reachable from AuthMachine.
-  Commit: feat(session): session expiry and structural checks
+  Scope: crates/mw-session/**, docs/07-roadmap.md (the one SessionExpired row)
+  Decision (maintainer, 2026-12-07, option A of the T6 BLOCKED note): ADR-017
+  "Division of responsibility" puts every operation that returns SessionExpired
+  on AuthenticatedSession, which the driver builds. The SessionExpired check
+  and its exactly-equal test move to Slice 5. Do not add an expiry API to the
+  machine or AuthOutcome.
+  Do/Tests: the min-of-three obligation is already covered by the
+  session_valid_until_* tests in tests/client.rs and their server_ mirrors;
+  cite them, don't duplicate them. Change the roadmap row "`now >=
+  session_valid_until`: `SessionExpired`" from layer machine / Slice 4 to
+  driver / Slice 5. Confirm the purity script covers the final machine code
+  and that no private-key type is reachable from AuthMachine.
+  Commit: test(session): structural closure; SessionExpired moves to Slice 5
 
 - [ ] T7 Slice 4 close-out
   Needs: T6
