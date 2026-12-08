@@ -13,6 +13,9 @@ session for the next task.
    explain in `ops/loop/BLOCKED.md`, and stop.
 4. Run `git status --porcelain`. If the tree is dirty from a previous run, do
    not build on it. Write BLOCKED with the dirty file list and stop.
+   One exception: if the only dirty path is the current task's own untracked
+   `ops/loop/runs/<TASK-ID>.md`, you may keep it. Re-check its plan against
+   the ADR before relying on it, and say in the run report that you did.
 5. Read every ADR section, spec, and file the task cites. Read CLAUDE.md rules.
 
 ## 1. Plan
