@@ -21,6 +21,7 @@ Base: 09dfd51. Harness commit 385188a, then workspace cargo fmt 09dfd51, which a
 - T3 encoding error (confirmed 2026-12-06): keep `AuthError::Encoding` even though no v1 input reaches it, so the machine never panics. Its doc says it is unreachable in v1 and why.
 - T3 node ids (confirmed 2026-12-06): node ids never travel on the wire, so both come from certificate subjects. The ADR parse and subject checks still run but cannot fail at machine level. Tests record those rows as unreachable rather than faking them. Record in the T9 memo for ADR-017 Rev 7.
 - Overnight run (confirmed 2026-12-06): stop at T9 as written. Do not start Slice 5. Commits stay local; the maintainer pushes.
+- Slice 5 authorized (confirmed 2026-12-08) for T10 to T14 below. ADR-017 is Revision 7: Hello option C, cumulative pre-auth bytes, and the other memo decisions are normative there; cite the ADR, not this file. Demo config defaults: policy_max_session_duration 3 600 s, handshake timeout 10 s. T15 onward also needs the maintainer answers listed in T15's Needs line.
 
 ## Maintainer-only (always STOP, never decide)
 - Any edit to docs/adr/** or docs/spec/** (ADR revisions, amendments, rows).
@@ -218,3 +219,144 @@ Base: 09dfd51. Harness commit 385188a, then workspace cargo fmt 09dfd51, which a
   Then write BLOCKED to STATUS with "Maintainer decision required before
   Slice 5" in BLOCKED.md.
   Commit: docs(loop): decision memo for Slice 5 prerequisites
+
+---
+
+## Slice 5: mw-session::driver (ADR-017 Revision 7)
+
+- [ ] T10 Slice 5a: driver prerequisites
+  Needs: T9, ADR-017 Revision 7 committed
+  Cite: ADR-017 INV-5, Division of responsibility (machine and driver
+        bullets), Failure behavior (SelfConnection row)
+  Scope: crates/mw-session/**, crates/mw-crypto/src/**, crates/mw-crypto/tests/**
+         (test-author), crates/mw-session/tests/** (test-author)
+  Do: (1) move `AuthOutcome::new_unverified_for_tests` behind a `test-support`
+  cargo feature of mw-session; mw-session's own tests enable it through a
+  dev-dependency on itself or an equivalent, and no non-test build exposes it.
+  (2) Add a nonce function to mw-crypto that returns exactly 32 bytes from the
+  OS CSPRNG without a fixed-size array in its public return type (mw-crypto
+  must not depend on mw-proto). (3) Machine rejects a peer whose certificate
+  subject equals the local subject with a new `AuthError::SelfConnection`, on
+  both roles, after peer certificate verification.
+  Tests (test-author): build without `test-support` cannot name the test
+  constructor (a compile-fail or cfg check, flag the method chosen); nonce is
+  32 bytes and two calls differ; SelfConnection on client and server with a
+  control that differs only in subject.
+  Commit: feat(session): driver prerequisites (test-support gate, nonces, self-connection)
+
+- [ ] T11 Slice 5b: TLS configuration hardening
+  Needs: T10
+  Cite: ADR-017 Resumption and 0-RTT, INV-1, Testing obligations (TLS 1.2
+        offered; Resumption or 0-RTT enabled)
+  Scope: crates/mw-transport/src/**, crates/mw-transport/tests/** (test-author)
+  Do: make `client_config()` and `server_config()` disable session resumption
+  (tickets and session cache) and 0-RTT explicitly, not by relying on rustls
+  defaults. TLS 1.3 only stays as is.
+  Tests (test-author), over tokio::io::duplex: a client offering only TLS 1.2
+  fails the handshake before any application byte; the configs report
+  resumption and early data disabled; a second connection from the same client
+  config does a full handshake.
+  Commit: feat(transport): disable resumption and 0-RTT, test TLS 1.2 refusal
+
+- [ ] T12 Slice 5c: driver handshake
+  Needs: T11
+  Cite: ADR-017 Authentication flow, Transition points, Hello in v1 sessions,
+        Pre-authentication resource bounds (single buffering rule, cumulative
+        reading), Bounds-before-allocation item 6, Bounded-decode doctrine
+        (never across .await), Division of responsibility (driver), Failure
+        behavior, Timeouts
+  Scope: crates/mw-session/**, crates/mw-session/tests/** (test-author),
+         docs/07-roadmap.md (Slice 5 rows only)
+  Do: `mw-session::driver` with async `authenticate_client` and
+  `authenticate_server` over `Unauthenticated<S>`. Framed I/O: the reduced
+  pre-auth frame bound is checked against the length prefix before any decode;
+  a cumulative pre-auth byte counter enforces 16 384; unknown code, code
+  0x0000, any HELLO, and any known code in the wrong phase map to the ADR
+  errors; nonces from the T10 function; signing via the mw-identity Keystore;
+  both mw-transport binding errors map to ChannelBindingUnavailable; one
+  handshake timeout from configuration -> HandshakeTimeout. Add the mw-session
+  edges to mw-transport, tokio and rustls (ADR-017 Rev 7 Crate ownership);
+  keep driver.rs outside the purity scan. No `AuthenticatedSession` yet: return
+  the `AuthOutcome` plus the stream.
+  Tests (test-author), over tokio::io::duplex with real certificates: mutual
+  auth succeeds on both sides with matching peer NodeIds and capabilities;
+  each message over its bound; trailing bytes after AuthInit and AuthResponse;
+  unknown code; 0x0000; HELLO before AUTH_INIT, between messages, and after
+  AUTH_CONFIRM; cumulative pre-auth bytes at 16 384 passes and 16 385 fails;
+  33-byte nonce and oversized certificate mapped to the ADR errors; handshake
+  timeout with a silent peer (tokio paused time, no real sleeps).
+  Roadmap: flip the rows this covers, with test names.
+  Commit: feat(session): async authentication driver over Unauthenticated<S>
+
+- [ ] T13 Slice 5d: AuthenticatedSession and expiry
+  Needs: T12
+  Cite: ADR-017 INV-5, INV-12, INV-13, Application frames after AUTH_CONFIRM
+        (server obligations 1 to 4), Session validity and expiry, Enforcement
+        without an ambient clock
+  Scope: crates/mw-session/**, crates/mw-session/tests/** (test-author),
+         docs/07-roadmap.md (Slice 5 rows only)
+  Do: private-constructor `AuthenticatedSession<S>` built only by the driver
+  from `Unauthenticated<S>` plus a successful `AuthOutcome`. Send frame,
+  receive frame, and peer identity query each take `now` and return
+  `SessionExpired` when `now >= session_valid_until`, doing no work. Server
+  never decodes a frame trailing AUTH_CONFIRM until it validates; on failure
+  it closes and discards buffered bytes. Application frames carry no new
+  message code in this task (use the existing frame layer; do not allocate a
+  code).
+  Tests (test-author): expiry at exactly equal fails and one second before
+  passes, for all three operations; a frame coalesced after an invalid
+  AUTH_CONFIRM is never processed; client frames written right after
+  AUTH_CONFIRM are delivered after server validation.
+  Commit: feat(session): AuthenticatedSession with now-checked operations
+
+- [ ] T14 Slice 5 close-out
+  Needs: T13
+  Cite: docs-discipline.mdc; roadmap "Testing obligation coverage"
+  Scope: docs/07-roadmap.md, ops/loop/runs/SLICE-5-REPORT.md
+  Do: update every row Slice 5 touched; refresh Current position (it is stale
+  since acf0d88); add the Slice 5 row to Completed work; write
+  SLICE-5-REPORT.md (commits, obligations, defects, flagged choices, open
+  questions, and the Unauthenticated<S> narrowing revisit from ADR-017
+  Revisit triggers).
+  Commit: docs(roadmap): close Slice 5
+
+## Demo: two machines, one mutual authentication
+
+- [ ] T15 mw-ca minimal
+  Needs: T14, and maintainer answers recorded in Decisions in force for:
+         D1 key and certificate files at rest (format, permissions, where the
+         schema lives), D2 binary dependencies (CLI parsing and log output
+         crates, or std only)
+  Cite: ADR-017 Certificate representations, Short certificate lifetimes
+        (Coupled decisions), naming.mdc (anyhow in binaries, JSON Lines logs)
+  Scope: bin/mw-ca/**, crates/mw-identity/src/** (key load/save only, per D1),
+         tests under the touched crates (test-author)
+  Do: `mw-ca init` creates a CA keypair; `mw-ca issue` signs a node
+  certificate for a node public key with a validity window; files per D1.
+  Commit: feat(ca): minimal certificate issuance
+
+- [ ] T16 mw-agent minimal
+  Needs: T15
+  Cite: ADR-017 Authentication flow, Division of responsibility (driver),
+        Failure behavior
+  Scope: bin/mw-agent/**, tests (test-author)
+  Do: `mw-agent listen <addr>` and `mw-agent connect <addr>` load the node key,
+  node certificate and CA public key (D1), run TLS 1.3 plus the T12 driver
+  over TCP, log the authenticated peer NodeId and session_valid_until, and
+  close. No application protocol, no new message codes.
+  Tests (test-author): two agents on 127.0.0.1 complete mutual
+  authentication; an agent with a certificate from another CA is rejected with
+  IssuerKeyMismatch on the other side.
+  Commit: feat(agent): authenticate one peer over TCP
+
+- [ ] T17 Decision memo for the relay demo, then stop
+  Needs: T16
+  Scope: ops/loop/runs/RELAY-MEMO.md only
+  Do: memo, no decisions taken: what A to B through a drone node needs
+  (forwarding model, message codes, ADR-018 status on PR #2, per-hop versus
+  end-to-end authentication), the aarch64-unknown-linux-musl build (toolchain
+  target in rust-toolchain.toml, gate step, cross-linker), and how to run the
+  T16 demo across two physical machines. Then write BLOCKED with
+  "Maintainer decision required before the relay demo".
+  Commit: docs(loop): relay demo decision memo
+

@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-08-07
-- **Revision:** 6
+- **Revision:** 7
 
 ### Revision history
 
@@ -14,6 +14,7 @@
 | **4** | **Corrected before first commit; no repository history affected.** (a) Algorithm-allocation wording: `0x0001`–`0x003F` is the current **block layout**, not the allocated set, and `MAX_CERT_CAPABILITIES = 64` is an **independent cardinality bound** with no relationship to the code space. (b) Added *Relationship to `WireVersion.major`*, clarifying the three version axes and deferring wire compatibility to ADR-015. **No normative security decision changed.** |
 | **5** | Six maintainer decisions recorded, 2026-08-10; **corrected before push; no shared history affected.** **Final correction before push** — subsequent changes become **Revision 6**. **Normative content** — Amendment 1: scoped exception to algorithm-registry invariant 3 (capability codes descriptive, raw `u16`; normative home `docs/spec/algorithm-registry.md` §*Scope of invariant 3*); Amendment 4: certificate validation ordering with narrowed diagnostic claim (§*Certificate validation ordering*); Amendment 5: bounded-decode doctrine (§*Bounded-decode doctrine*, RSK-017-14); `AuthOutcome` carries raw capability codes with the same accessor discipline as `NodeCertificate` (§*Division of responsibility*); Hello's advertisement is descriptive under Amendment 1, with current reject-unknown decode recorded as a known inconsistency deferred with the rest of the `hello.rs` debt (§*Revisit triggers*). **Corrections changing no normative decision** — Amendment 2: `MAX_PUBLIC_KEY_BYTES = 256` and bound-constant ownership; Amendment 3: `mw-identity → mw-proto` crate edge; Amendment 6: deferred `Hello.supported_algs` bound (and, as corrected, the descriptive-decode and error-taxonomy items). **Corrections A–C** — A: `NodeCertificate.public_key` recorded as pre-existing untagged crypto-bearing legacy with stop condition and well-formedness obligation (§*Legacy: `NodeCertificate.public_key` is untagged*, RSK-017-15); B: testing obligations — removed unimplementable "unknown public-key algorithm code" row; added subject-key well-formedness and `NodeId` textual canonicality rows (§*Testing obligations*); C: `certificate_signing_bytes` as a byte prefix of `certificate_wire_bytes` recorded as an encoding observation, not a contract (§*Certificate representations*). **Doc-debt final (Debts 1–5, this correction)** — depth-aware violation-channel scoping pinned by nested-decode test (§*Bounded-decode doctrine*); complete-certificate decode precedence and re-encode canonicality proven by overlong-varint fixture (§*Certificate representations*); `BoundExceeded` cannot name the field — accepted v1 limitation (RSK-017-16); encode field-bounds-before-DTO ordering, `WireTooLarge` meaning, and encode/decode symmetry (§*Certificate representations*); `MAX_AUTH_TRANSCRIPT_BYTES` derivation recorded as unstated for the authentication-message slice (§*Pre-authentication resource bounds*, §*Revisit triggers*). Follows Revision 4's precedent: corrected before entering shared history. |
 | **6** | **2026-09-25. Enters shared history** — Revisions 4 and 5 were corrected before push. Records Slice 3 measured evidence from commit `e5a5501`: `AuthTranscriptV1` worst-case postcard encoding is 4293 bytes and `MAX_AUTH_TRANSCRIPT_BYTES` stays 8 192; `MAX_HELLO_ALGS = 64`. Closes the Revision 5 deferred `hello.rs` items (§*Revisit triggers*). **No normative security decision changed.** |
+| **7** | **2026-12-08. Slice 5 prerequisites**, maintainer decisions on `ops/loop/runs/DECISION-MEMO.md`. **Normative:** v1 sessions carry no `Hello` in any phase (§*`Hello` in v1 sessions*); the single buffering rule is cumulative (§*The single buffering rule*); a known message code in the wrong phase is `ProtocolViolation`; the driver enforces one handshake timeout (`HandshakeTimeout`); a peer whose certificate subject equals the local subject is rejected (`SelfConnection`); `AuthOutcome`'s test constructor is feature-gated so INV-5 holds outside tests. **Placement, no security change:** driver owns the oversized-certificate row and maps both exporter errors to `ChannelBindingUnavailable`; driver nonces come from `mw-crypto`; driver signs through the `mw-identity` keystore; `policy_max_session_duration` and the handshake timeout are driver configuration; `mw-session` gains the `mw-transport`, tokio and rustls edges for the driver. **Recorded:** node-id rows are checked but unreachable in v1; the `NodeId` in-memory fixed array is outside the crypto-boundary rule; server authentication time (RSK-017-17). |
 
 - **Depends on:** ADR-008 (identity-bound capabilities), ADR-015 (postcard canonical encoding, as amended by Erratum 1), ADR-016 (pure-Rust rustls provider)
 - **Builds on:** commit `b1911bd` (certificate self-consistency)
@@ -338,6 +339,8 @@ was used.
 `NodeCertificate.capabilities` is the authoritative statement of a node's algorithm
 capability, because it is issuer-signed and identity-bound (ADR-008). `Hello`'s advertisement
 is **advisory** — usable for routing and diagnostics, never for a security decision.
+As of Revision 7, v1 sessions carry no `Hello` at all (§*`Hello` in v1 sessions*), so the
+certificates in the transcript are the only capability statement a v1 session sees.
 
 Because `AuthTranscriptV1` covers `certificate_wire_bytes` in full, capabilities bind to the
 session automatically. When a second algorithm is implemented, selection derives from the
@@ -418,6 +421,23 @@ round trip. This is safe because TLS delivers an **ordered, reliable byte stream
    validates.
 4. On validation failure: close the connection and discard all buffered bytes unprocessed.
 
+### `Hello` in v1 sessions (normative, Rev 7)
+
+The v1 session protocol carries **no `Hello` in any phase**: not before `AUTH_INIT`, not
+between authentication messages, and not after authentication completes.
+
+- A `HELLO` frame received at any point in a v1 session is a known message code in the
+  wrong phase: `ProtocolViolation`, close immediately (§*Failure behavior*).
+- Official drivers never send `Hello`.
+- `0x0001 HELLO` stays allocated in `docs/spec/wire-registry.md`. This revision changes no
+  registry entry. The `Hello` type and its decoder remain in `mw-proto`, and their tests
+  are decoder-level obligations only.
+- Reasoning: the certificate is already the authoritative, identity-bound capability
+  statement (§*Authoritative source*), so `Hello` adds nothing to authentication. Leaving
+  it out needs no new pre-authentication bound and no INV-8 exemption. A post-authentication
+  `Hello` for routing or diagnostics can be added by a later revision without changing any
+  v1 authentication message (§*Revisit triggers*).
+
 ---
 
 ## `AuthTranscriptV1`
@@ -480,6 +500,11 @@ bytes. **No new raw 16-byte NodeId wire representation is introduced.**
 2. equals the `subject` of the corresponding certificate.
 
 Either failure is a `ProtocolViolation`.
+
+**In-memory `NodeId` (Rev 7).** `NodeId` keeps an in-memory fixed-size prefix array. It is
+not a wire or spec field: it serializes only as the 34-character text form above, so
+`.cursor/rules/crypto-boundary.mdc` does not apply to it. Derived in-memory values may use
+fixed arrays when they never serialize in raw form.
 
 ### Field rationale
 
@@ -634,6 +659,13 @@ re-deriving this total (§*Revisit triggers*).
 **Total unprocessed bytes accepted before authentication completes must never exceed
 16 384.**
 
+**Reading (normative, Rev 7): cumulative.** Every byte the driver reads from the stream
+before authentication completes counts toward the limit, whether or not it has been
+decoded or handled. The count never decreases during the pre-authentication phase. This
+is the reading the obligation row "Cumulative pre-auth bytes exceeding 16 384" already
+uses. Worst-case legitimate inbound traffic is 5 136 bytes at the server and 4 104 at the
+client (framed authentication messages at their bounds), well inside 16 384.
+
 - Bytes trailing `AUTH_CONFIRM` in an already-read chunk **count toward this limit**.
 - There is **no additional post-`AUTH_CONFIRM` allowance**.
 - The driver validates `AUTH_CONFIRM` before reading or decoding another application frame.
@@ -732,7 +764,7 @@ implementation **must** satisfy all of:
 | INV-2 | The exporter value is never transmitted and never used as key material | Design + review |
 | INV-3 | Issuer public keys originate only from caller-supplied trusted material, never the wire | Code + test |
 | INV-4 | `now` is supplied explicitly to every time-dependent validation; no ambient clock | Code + lint |
-| INV-5 | `AuthenticatedSession<S>` is constructible **only** by `mw-session::driver`, only by consuming an `Unauthenticated<S>` together with a successful `AuthOutcome` from `AuthMachine`. No public constructor. `AuthMachine` cannot construct it. | Type system |
+| INV-5 | `AuthenticatedSession<S>` is constructible **only** by `mw-session::driver`, only by consuming an `Unauthenticated<S>` together with a successful `AuthOutcome` from `AuthMachine`. No public constructor. `AuthMachine` cannot construct it. Any test-only `AuthOutcome` constructor exists only behind a `test-support` cargo feature that no shipping binary enables (Rev 7). | Type system + feature gate |
 | INV-6 | `AuthenticatedSession` is an **identity assertion, not an authorization grant** | Documented; `mw-trust` owns authorization |
 | INV-7 | A valid, unexpired certificate held by a **compromised** node **will** authenticate. Authentication proves key possession, not node integrity. | By design |
 | INV-8 | Official MESHWARDEN drivers transmit no application frame before authentication completes | **Driver invariant — see honesty statement** |
@@ -782,7 +814,7 @@ not gain tokio or rustls" constraint is unaffected by the new edge.
 | `mw-transport` | TLS 1.3, `Unauthenticated<S>`, channel-binding export | Declare a direct dependency on `mw-crypto`, `mw-identity`, or `mw-session`; know what a `NodeId` is |
 | `mw-proto` | `AuthInit` / `AuthResponse` / `AuthConfirm`, `WireSignature`, `AuthTranscriptV1`, bounded types **and the bound constants** (Rev 5), exporter label constant, opaque certificate bytes | Depend on `mw-identity` or `mw-transport`; parse certificates |
 | `mw-identity` | `NodeCertificate` verification; `to_wire_bytes` / `from_wire_bytes`; capability bound; consumes `mw-proto` bounded types and bound constants (Rev 5) | Gain tokio or rustls dependencies |
-| **`mw-session`** *(new)* | `machine` (pure `AuthMachine`) and `driver` (async integration) | Depend on `mw-trust` |
+| **`mw-session`** *(new)* | `machine` (pure `AuthMachine`) and `driver` (async integration). The driver declares `mw-transport`, tokio and rustls (Rev 7); the machine uses none of them (purity check) | Depend on `mw-trust` |
 | `mw-trust` | Consumes a verified `NodeId`; decides authorization | Be depended on by `mw-transport`, `mw-proto`, or `mw-session` |
 
 ### Why a new crate
@@ -802,6 +834,8 @@ invert the layering; a binary would make reusable protocol logic unreachable and
 - Performs certificate validation, transcript construction, and **signature verification**
   (public-key operations only).
 - Emits a **request** to sign; it never holds or receives private key material (INV-14).
+- Rejects a peer whose certificate subject equals the local certificate subject
+  (`SelfConnection`, Rev 7). It holds both certificates, so the check belongs here.
 - **Does not own or consume the TLS stream.**
 - **Does not construct `AuthenticatedSession<S>`.**
 - No I/O, no clock reads, no timers, no entropy source. `now`, channel binding, and nonces
@@ -810,8 +844,18 @@ invert the layering; a binary would make reusable protocol logic unreachable and
 **`mw-session::driver` (async)**
 
 - Owns `Unauthenticated<S>`; performs framed I/O under the pre-authentication bounds.
-- Supplies the channel binding, explicit `now`, and CSPRNG nonces.
-- Performs signing in response to the machine's request.
+- Supplies the channel binding, explicit `now`, and CSPRNG nonces. Nonces come from a
+  nonce function in `mw-crypto`, so the crypto boundary holds (Rev 7). Both
+  `mw-transport` exporter errors (unavailable, wrong length) map to
+  `ChannelBindingUnavailable`; the machine's own exact-length check on the binding stays
+  as a backstop that the official path cannot reach.
+- Performs signing in response to the machine's request, with the node key held by the
+  `mw-identity` keystore (Rev 7).
+- Takes `policy_max_session_duration` and the handshake timeout as configuration. Neither
+  is a bound constant. Demo defaults: 3 600 s and 10 s (Rev 7).
+- Owns the oversized-certificate obligation: `MAX_CERTIFICATE_WIRE_BYTES` is enforced by
+  the message field type when the driver decodes `AuthInit` or `AuthResponse`, before the
+  machine sees the certificate (Rev 7).
 - Drives `AuthMachine`.
 - Constructs the private `AuthenticatedSession<S>` **only** upon a successful `AuthOutcome`.
 - Enforces INV-12 and INV-13.
@@ -936,10 +980,16 @@ party, and no such message type exists.
 | Node id unparseable or ≠ certificate subject | `ProtocolViolation` |
 | Exporter unavailable or wrong length | `ChannelBindingUnavailable` |
 | Out-of-order message; message after completion; nonce reuse | `ProtocolViolation` |
+| Known message code in the wrong phase, including any `HELLO` in a v1 session (Rev 7) | `ProtocolViolation` |
+| Peer certificate subject equals local certificate subject (Rev 7) | `SelfConnection` |
+| Authentication not complete within the driver handshake timeout (Rev 7) | `HandshakeTimeout` |
 | Operation with `now >= session_valid_until` | `SessionExpired` |
 
-**Timeouts are out of scope.** `AuthMachine` bounds progress by message count and byte
-totals, not wall-clock time. Wall-clock timeouts belong to the driver slice.
+**Timeouts (Rev 7).** `AuthMachine` bounds progress by message count and byte totals, not
+wall-clock time. The driver enforces **one** handshake timeout, measured from TLS
+handshake start to its transition point (§*Transition points*). Expiry is
+`HandshakeTimeout` and closes the connection. The value is driver configuration, not a
+bound constant.
 
 Local audit-event emission is **future work**, contingent on an audit subsystem existing.
 
@@ -1056,6 +1106,7 @@ carries no version.
 | RSK-017-14 | The bounded-decode violation channel is a thread-local: holding it across an `.await` would misattribute violations across tasks, and it makes the bounded-decode module `std`-only | Accepted. `decode_exact` is synchronous today; the never-across-`.await` rule is normative (Rev 5, §*Bounded-decode doctrine*) and binds the driver slice. `std`-only is a recorded constraint, revisited only if `no_std` is ever required. |
 | RSK-017-15 | `NodeCertificate.public_key` is an untagged crypto-bearing field; its algorithm is an implicit v1 Ed25519 assumption, not a wire fact | Accepted as pre-existing legacy (§*Legacy: `NodeCertificate.public_key` is untagged*). Mitigated in v1 by well-formedness checks in `sign` and `verify`. Adding a `public_key_algorithm` field is a separate coupled decision requiring its own ADR; never invent it on the wire alone. |
 | RSK-017-16 | A decode-time bound violation cannot name the field that exceeded its bound, because `mw_proto::Error::BoundExceeded` carries only the declared value and the maximum | Accepted v1 limitation (§*Bounded-decode doctrine*). Applies to every bounded field in every message, including authentication messages. Not a defect scheduled for repair in v1. |
+| RSK-017-17 | The server validates the client certificate with the `now` it had at `AUTH_INIT` and uses that `now` for `authenticated_at`, so a client certificate that expires between `AUTH_INIT` and `AUTH_CONFIRM` is accepted | Accepted (Rev 7). `session_valid_until` is never later than that certificate's `valid_until`, and every session operation returns `SessionExpired` once `now >= session_valid_until`, so such a session can do nothing. Starting the duration clock at `AUTH_INIT` errs short. |
 
 ---
 
@@ -1097,6 +1148,10 @@ Changing any of these invalidates this ADR:
 - Post-quantum signature migration begins → the tagged signature list and versioned
   transcript should absorb it.
 - An audit subsystem exists → add local audit events at the listed failure points.
+- Sessions need advisory routing or diagnostic data → define a post-authentication `Hello`
+  in a new revision (§*`Hello` in v1 sessions*).
+- Node ids ever travel separately from certificates → the node-id Negative rows become
+  reachable and must be tested at machine level.
 - Any change to `MAX_CERTIFICATE_WIRE_BYTES` requires re-deriving the `AuthTranscriptV1`
   worst case and updating the pinned 4293 (§*Pre-authentication resource bounds*).
 
@@ -1152,6 +1207,8 @@ validity as Ed25519 public keys.
   by construction.
 - `has_capability` answers correctly for a known code on a certificate that **also** carries
   an unknown code.
+- *Decoder-level only (Rev 7): v1 sessions carry no `Hello`, so the next two rows test the
+  `mw-proto` decoder, not session behavior.*
 - A `Hello` carrying an unknown algorithm code is accepted. Pinned by
   `unknown_hello_algorithm_code_is_accepted`.
 - A `Hello` with exactly `MAX_HELLO_ALGS` codes round-trips. Pinned by
@@ -1184,11 +1241,11 @@ validity as Ed25519 public keys.
 | Resolved-subset accessor omits an unknown capability code while the raw accessor includes it | pins documented lossiness (Rev 5) |
 | Signature algorithm ≠ `auth_algorithm` | `UnsupportedAlgorithm` |
 | Signature algorithm ≠ certificate key algorithm | `UnsupportedAlgorithm` |
-| Node id unparseable | `ProtocolViolation` |
-| Node id ≠ certificate subject | `ProtocolViolation` |
+| Node id unparseable | `ProtocolViolation` (checked; unreachable in v1 while node ids derive from certificate subjects, Rev 7) |
+| Node id ≠ certificate subject | `ProtocolViolation` (checked; unreachable in v1 while node ids derive from certificate subjects, Rev 7) |
 | Exact-length field with 31 or 33 bytes | `ProtocolViolation` |
 | Certificate with 65 capabilities | `LimitExceeded` |
-| Certificate exceeding `MAX_CERTIFICATE_WIRE_BYTES` | `LimitExceeded` |
+| Certificate exceeding `MAX_CERTIFICATE_WIRE_BYTES` | `LimitExceeded` (driver-owned, Rev 7) |
 | Each message exceeding its payload bound | `LimitExceeded` |
 | **Tiny input declaring an enormous vector length** | **rejected promptly, no oversized allocation** |
 | Non-canonical certificate encoding | `MalformedCertificate` |
@@ -1200,6 +1257,11 @@ validity as Ed25519 public keys.
 | Post-`AUTH_CONFIRM` frame with invalid `AUTH_CONFIRM` | never processed |
 | Operation with `now >= session_valid_until` | `SessionExpired` |
 | TLS 1.2 offered | refused before authentication |
+| `HELLO` frame in any phase of a v1 session (Rev 7) | `ProtocolViolation` |
+| `Hello` with `MAX_HELLO_ALGS + 1` codes | `BoundExceeded { declared: 65, max: 64 }` on construct and decode (decoder-level, Rev 7) |
+| Peer certificate subject equals local subject (Rev 7) | `SelfConnection` |
+| No progress within the handshake timeout (Rev 7) | `HandshakeTimeout`, connection closed |
+| Driver build without `test-support` exposes no `AuthOutcome` test constructor (Rev 7) | structural |
 | Resumption or 0-RTT enabled | configuration rejected |
 
 **Structural**
