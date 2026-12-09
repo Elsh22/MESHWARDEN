@@ -37,10 +37,13 @@ fi
 
 if [ -d crates/mw-session ]; then
   step "mw-session structure (ADR-017)"
-  if cargo tree --locked -p mw-session | grep -Eiw 'aws-lc-rs|aws-lc-sys|ring'; then
+  # Capture first: a failing cargo tree must fail the gate, not read as "no match".
+  session_tree=$(cargo tree --locked -p mw-session)
+  session_deps=$(cargo tree --locked -p mw-session --depth 1)
+  if grep -Eiw 'aws-lc-rs|aws-lc-sys|ring' <<<"$session_tree"; then
     echo "FAIL: C-backed crypto reachable from mw-session"; exit 1
   fi
-  if cargo tree --locked -p mw-session --depth 1 | grep -w 'mw-trust'; then
+  if grep -w 'mw-trust' <<<"$session_deps"; then
     echo "FAIL: mw-session depends on mw-trust"; exit 1
   fi
   if [ -f xtask/check-machine-purity.sh ]; then

@@ -14,10 +14,13 @@ for m in crates/*/Cargo.toml bin/*/Cargo.toml workloads/*/Cargo.toml; do
 done
 # ADR-016: no C-backed crypto (aws-lc*, ring) reachable from mw-transport,
 # in the full graph (dev deps included) and in the shipping graph.
-if cargo tree --locked -p mw-transport | grep -Eqi 'aws-lc|ring'; then
+# Capture first: a failing cargo tree must fail the gate, not read as "no match".
+tree_all=$(cargo tree --locked -p mw-transport)
+tree_ship=$(cargo tree --locked -p mw-transport -e normal)
+if grep -Eqi 'aws-lc|ring' <<<"$tree_all"; then
   echo "FAIL: C-backed crypto reachable from mw-transport (ADR-016)"; viol=1
 fi
-if cargo tree --locked -p mw-transport -e normal | grep -Eqi 'aws-lc|ring'; then
+if grep -Eqi 'aws-lc|ring' <<<"$tree_ship"; then
   echo "FAIL: C-backed crypto in mw-transport shipping graph (ADR-016)"; viol=1
 fi
 # Slice-1 boundary: mw-transport must not declare mw-crypto or mw-identity
