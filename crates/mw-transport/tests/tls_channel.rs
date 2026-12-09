@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use mw_proto::{Frame, Hello, MessageType, WireVersion};
 use mw_transport::{FramedChannel, accept, client_config, connect, server_config};
 use rustls::pki_types::ServerName;
@@ -13,8 +11,8 @@ async fn tls13_hello_frame_round_trips_over_duplex() {
     let (client_io, server_io) = tokio::io::duplex(64 * 1024);
 
     let (cert, key) = mw_transport::devcert::generate().expect("throwaway cert generates");
-    let server_cfg = Arc::new(server_config(cert, key).expect("server config builds"));
-    let client_cfg = Arc::new(client_config());
+    let server_cfg = server_config(cert, key).expect("server config builds");
+    let client_cfg = client_config();
 
     let server = tokio::spawn(async move {
         let tls = accept(server_cfg, server_io).await?;

@@ -2,8 +2,6 @@
 //! `mw-session` signs over. Every test runs a real TLS 1.3 handshake over
 //! `tokio::io::duplex` with the throwaway dev certificate.
 
-use std::sync::Arc;
-
 use mw_proto::{BoundedBytes, EXPORTER_LABEL_V1};
 use mw_transport::{
     CHANNEL_BINDING_LEN, ChannelBinding, Unauthenticated, accept, client_config, connect,
@@ -21,8 +19,8 @@ type ServerSide = Unauthenticated<tokio_rustls::server::TlsStream<DuplexStream>>
 async fn session() -> (ClientSide, ServerSide) {
     let (client_io, server_io) = tokio::io::duplex(64 * 1024);
     let (cert, key) = mw_transport::devcert::generate().expect("throwaway cert generates");
-    let server_cfg = Arc::new(server_config(cert, key).expect("server config builds"));
-    let client_cfg = Arc::new(client_config());
+    let server_cfg = server_config(cert, key).expect("server config builds");
+    let client_cfg = client_config();
     let server_name = ServerName::try_from("localhost").expect("valid name");
 
     let (client, server) = tokio::join!(

@@ -27,7 +27,10 @@ pub mod devcert;
 pub mod verify;
 
 pub use binding::{CHANNEL_BINDING_LEN, ChannelBinding};
-pub use channel::{FramedChannel, Unauthenticated, accept, client_config, connect, server_config};
+pub use channel::{
+    FramedChannel, HardenedClientConfig, HardenedServerConfig, Unauthenticated, accept,
+    client_config, connect, server_config,
+};
 
 /// Installs `rustls-rustcrypto` as the process-default rustls
 /// [`CryptoProvider`](rustls::crypto::CryptoProvider) (ADR-016). No built-in

@@ -245,7 +245,7 @@ Base: 09dfd51. Harness commit 385188a, then workspace cargo fmt 09dfd51, which a
   control that differs only in subject.
   Commit: feat(session): driver prerequisites (test-support gate, nonces, self-connection)
 
-- [ ] T11 Slice 5b: TLS configuration hardening
+- [x] T11 Slice 5b: TLS configuration hardening (commit: see log)
   Needs: T10
   Cite: ADR-017 Resumption and 0-RTT, INV-1, Testing obligations (TLS 1.2
         offered; Resumption or 0-RTT enabled)

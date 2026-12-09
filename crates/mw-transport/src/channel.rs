@@ -5,7 +5,9 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use mw_proto::Frame;
+use rustls::client::Resumption;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
+use rustls::server::NoServerSessionStorage;
 use rustls::{ClientConfig, ServerConfig};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, ReadBuf};
 use tokio_rustls::{TlsAcceptor, TlsConnector};
@@ -84,44 +86,96 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Unauthenticated<S> {
     }
 }
 
+/// A rustls client configuration that only [`client_config`] can build.
+///
+/// ADR-017 Testing obligations row "Resumption or 0-RTT enabled:
+/// configuration rejected". [`connect`] takes this type, so a caller cannot
+/// hand it a config with resumption, 0-RTT, or TLS 1.2 enabled. A
+/// read-only view is available through [`HardenedClientConfig::get_ref`].
+#[derive(Clone, Debug)]
+pub struct HardenedClientConfig(Arc<ClientConfig>);
+
+impl HardenedClientConfig {
+    /// Read-only view of the hardened configuration.
+    pub fn get_ref(&self) -> &ClientConfig {
+        &self.0
+    }
+}
+
+/// A rustls server configuration that only [`server_config`] can build.
+/// [`accept`] takes this type. Same ADR-017 row as [`HardenedClientConfig`].
+#[derive(Clone, Debug)]
+pub struct HardenedServerConfig(Arc<ServerConfig>);
+
+impl HardenedServerConfig {
+    /// Read-only view of the hardened configuration.
+    pub fn get_ref(&self) -> &ServerConfig {
+        &self.0
+    }
+}
+
 /// TLS 1.3-only client configuration using the process-default provider
 /// (ADR-016) and the slice-1 placeholder verifier ([`AcceptAnyServerCert`]):
 /// the resulting channel is confidential but not authenticated (ADR-017).
-pub fn client_config() -> ClientConfig {
+///
+/// Session resumption and 0-RTT are disabled explicitly, not left to rustls
+/// defaults (ADR-017 §Resumption and 0-RTT); proven by
+/// `client_config_disables_early_data` and
+/// `client_config_forces_full_handshake_against_ticket_issuing_server`.
+/// TLS 1.2 is never offered (ADR-017 INV-1); proven by
+/// `client_config_refuses_tls12_only_server`.
+pub fn client_config() -> HardenedClientConfig {
     install_default_provider();
-    ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+    let mut config = ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(AcceptAnyServerCert::new()))
-        .with_no_client_auth()
+        .with_no_client_auth();
+    // No session store: no tickets or session ids are cached or offered.
+    config.resumption = Resumption::disabled();
+    config.enable_early_data = false;
+    HardenedClientConfig(Arc::new(config))
 }
 
 /// TLS 1.3-only server configuration using the process-default provider
 /// (ADR-016), presenting `cert`/`key` (slice 1: a [`crate::devcert`]
 /// throwaway). No client authentication is requested — that is ADR-017.
+///
+/// Session resumption and 0-RTT are disabled explicitly (ADR-017
+/// §Resumption and 0-RTT): no session cache, no TLS 1.3 tickets sent, no
+/// early data accepted. The ticketer stays at the rustls default, which
+/// never produces tickets. Proven by
+/// `server_config_disables_resumption_and_early_data` and
+/// `server_config_forces_full_handshake_for_resumption_capable_client`.
+/// TLS 1.2 is refused (ADR-017 INV-1); proven by
+/// `tls12_only_client_is_refused_by_server_config_before_any_application_byte`.
 pub fn server_config(
     cert: CertificateDer<'static>,
     key: PrivateKeyDer<'static>,
-) -> Result<ServerConfig> {
+) -> Result<HardenedServerConfig> {
     install_default_provider();
-    Ok(
-        ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
-            .with_no_client_auth()
-            .with_single_cert(vec![cert], key)?,
-    )
+    let mut config = ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+        .with_no_client_auth()
+        .with_single_cert(vec![cert], key)?;
+    config.session_storage = Arc::new(NoServerSessionStorage {});
+    config.send_tls13_tickets = 0;
+    config.max_early_data_size = 0;
+    config.send_half_rtt_data = false;
+    Ok(HardenedServerConfig(Arc::new(config)))
 }
 
 /// Runs the client side of the TLS handshake over any async byte stream
 /// (e.g. one end of `tokio::io::duplex`). The result is deliberately
-/// [`Unauthenticated`]: slice 1 binds no peer identity.
+/// [`Unauthenticated`]: slice 1 binds no peer identity. Only a
+/// [`HardenedClientConfig`] is accepted (ADR-017 §Resumption and 0-RTT).
 pub async fn connect<S>(
-    config: Arc<ClientConfig>,
+    config: HardenedClientConfig,
     server_name: ServerName<'static>,
     io: S,
 ) -> Result<Unauthenticated<tokio_rustls::client::TlsStream<S>>>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    TlsConnector::from(config)
+    TlsConnector::from(config.0)
         .connect(server_name, io)
         .await
         .map(Unauthenticated)
@@ -130,15 +184,16 @@ where
 
 /// Runs the server side of the TLS handshake over any async byte stream.
 /// The result is deliberately [`Unauthenticated`]: slice 1 binds no peer
-/// identity.
+/// identity. Only a [`HardenedServerConfig`] is accepted (ADR-017
+/// §Resumption and 0-RTT).
 pub async fn accept<S>(
-    config: Arc<ServerConfig>,
+    config: HardenedServerConfig,
     io: S,
 ) -> Result<Unauthenticated<tokio_rustls::server::TlsStream<S>>>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    TlsAcceptor::from(config)
+    TlsAcceptor::from(config.0)
         .accept(io)
         .await
         .map(Unauthenticated)
