@@ -7,12 +7,13 @@ use mw_proto::{BoundedVec, MAX_CERT_CAPABILITIES};
 
 /// A verified peer identity and the session's validity bound.
 ///
-/// Fields are private. ADR-017 requires that the machine produce this only
-/// after every check succeeds, and that `mw-session::driver` construct
-/// `AuthenticatedSession<S>` only from one the machine produced (INV-5). Both
-/// are obligations on later tasks (Slice 4c/4d, Slice 5), not properties of
-/// this type: [`new_unverified_for_tests`](Self::new_unverified_for_tests)
-/// is public. It is an identity assertion, not an authorization grant (INV-6).
+/// Fields are private. The machine produces this only after every check
+/// succeeds, and `mw-session::driver` constructs `AuthenticatedSession<S>`
+/// only from one the machine produced (INV-5). The one other constructor,
+/// `new_unverified_for_tests`, exists only with the `test-support` cargo
+/// feature (INV-5, Rev 7), which no shipping binary enables. Proven by the
+/// structural test in `tests/test_support_gate.rs`. It is an identity
+/// assertion, not an authorization grant (INV-6).
 ///
 /// Capabilities are raw registry codes, because a peer certificate may carry
 /// codes this build cannot resolve (ADR-017 "Capability accessor discipline",
@@ -32,9 +33,10 @@ pub struct AuthOutcome {
 impl AuthOutcome {
     /// Test-only constructor. Not part of the supported API.
     ///
-    /// Exists so capability accessor tests can run before the machine can
-    /// produce an outcome (T2). It performs no validation. Production code
-    /// must never call it; nothing enforces that yet.
+    /// Performs no validation. Compiled only with the `test-support` cargo
+    /// feature (ADR-017 INV-5, Rev 7), so no build without that feature can
+    /// name it.
+    #[cfg(feature = "test-support")]
     #[doc(hidden)]
     pub fn new_unverified_for_tests(
         peer_node_id: NodeId,

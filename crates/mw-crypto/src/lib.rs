@@ -6,6 +6,9 @@
 //! directly. It depends on no other `mw-*` crate (dependency sink).
 
 pub mod ed25519;
+mod nonce;
+
+pub use nonce::{NONCE_LEN, random_nonce};
 
 use sha2::Digest as _;
 
@@ -164,6 +167,9 @@ pub enum Error {
     MalformedKey { alg: AlgId },
     #[error("signature verification failed")]
     VerificationFailed,
+    /// The OS entropy source failed; no random output was produced.
+    #[error("OS entropy source unavailable")]
+    EntropyUnavailable,
 }
 
 pub type Result<T> = core::result::Result<T, Error>;

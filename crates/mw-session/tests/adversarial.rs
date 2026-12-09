@@ -66,14 +66,19 @@
 //!   and in `tests/client.rs`:
 //!   `valid_response_after_rejected_response_is_unexpected_input`,
 //!   `correct_signature_after_rejected_signature_is_unexpected_input`.
-//! - Reflection isolated to `role` requires both ends to hold the same
-//!   identity (a node connected to itself). ADR-017 does not forbid that
-//!   configuration; the control tests assume the machine accepts it.
+//! - Reflection isolated to `role` at machine level. It requires both ends to
+//!   hold the same identity (a node connected to itself), and ADR-017 Rev 7
+//!   rejects that configuration with `SelfConnection` ("Failure behavior").
+//!   The two same-identity reflection tests therefore prove role isolation at
+//!   the signature level (the reflected proof fails verification and the
+//!   transcripts differ only at the role byte) and assert `SelfConnection` at
+//!   machine level. Reflection between distinct identities is
+//!   `server_proof_reflected_between_distinct_identities_is_auth_proof_invalid`.
 
 use std::ops::Range;
 
 use mw_crypto::ed25519::PublicKey;
-use mw_crypto::{Signature, Signer};
+use mw_crypto::{Signature, Signer, Verifier};
 use mw_identity::{CertificateFields, Keystore, NodeCertificate};
 use mw_proto::{
     AUTH_ROLE_CLIENT, AUTH_ROLE_SERVER, AUTH_TRANSCRIPT_DOMAIN_V1, AuthConfirm, AuthInit,
@@ -416,7 +421,6 @@ struct Run {
     init: AuthInit,
     server_req: SignRequest,
     response: AuthResponse,
-    client_req: SignRequest,
     confirm: AuthConfirm,
     client: AuthMachine,
     server: AuthMachine,
@@ -452,7 +456,6 @@ fn honest_run(
         init,
         server_req,
         response,
-        client_req,
         confirm,
         client: cm,
         server: sm,
@@ -500,17 +503,12 @@ fn control_transcript_field_offsets_match_postcard_layout() {
 // 1. Reflection
 // ---------------------------------------------------------------------------
 
-// ADR-017 Testing obligations Negative "Reflection: replay a peer's proof back to it -> rejected on role"; Field rationale (role).
+// ADR-017 Testing obligations Negative "Reflection: replay a peer's proof back to it -> rejected on role"; Field rationale (role); Negative "Peer certificate subject equals local subject (Rev 7) -> SelfConnection".
 #[test]
 fn server_proof_reflected_back_to_server_as_auth_confirm_is_rejected_on_role() {
     let pki = Pki::new();
-    // A node connected to itself: both ends hold the same identity, so the
-    // reflected proof and the honest client proof differ only in role.
+    // Reflection isolated to role needs both ends to hold the same identity.
     let a = pki.enroll();
-    let (mut server, server_req, response) =
-        server_awaiting_confirm(&pki, &a, &a.wire, &BINDING_A, &CLIENT_NONCE, &SERVER_NONCE);
-    let reflected = only_sig(&response.signatures);
-
     let t_server = transcript(
         AUTH_ROLE_SERVER,
         &BINDING_A,
@@ -527,56 +525,109 @@ fn server_proof_reflected_back_to_server_as_auth_confirm_is_rejected_on_role() {
         &CLIENT_NONCE,
         &SERVER_NONCE,
     );
-    // The reflected proof is A's signature over the role-Server transcript,
-    // and that transcript differs from the role-Client one only at the role byte.
-    assert_eq!(server_req.signing_bytes.as_slice(), t_server.as_slice());
-    assert_eq!(reflected, wire_sig(&a.sign(&t_server)));
+    // The reflected proof's transcript differs from the expected one only at the role byte.
     assert_eq!(differing_offsets(&t_server, &t_client), vec![ROLE_OFFSET]);
 
-    assert_auth_proof_invalid(deliver(
-        &mut server,
-        AuthMessage::AuthConfirm(confirm_msg(reflected)),
-    ));
+    // Rejected on role: A's role-Server proof does not verify as a role-Client
+    // proof under A's own key, and the role byte is the only difference.
+    let pk = PublicKey::from_bytes(&a.key.public_key_bytes()).expect("valid key");
+    let reflected = a.sign(&t_server);
+    let err = pk
+        .verify(&t_client, &reflected)
+        .expect_err("reflected proof must not verify in the other role");
+    assert!(
+        matches!(err, mw_crypto::Error::VerificationFailed),
+        "expected VerificationFailed, got {err:?}"
+    );
+    // Control: the same signature verifies over the role it was made for.
+    pk.verify(&t_server, &reflected)
+        .expect("proof verifies in its own role");
 
-    // Control: identical inputs, same key, role Client: accepted.
-    let (mut control, _, _) =
-        server_awaiting_confirm(&pki, &a, &a.wire, &BINDING_A, &CLIENT_NONCE, &SERVER_NONCE);
-    let outcome = expect_server_authenticated(deliver(
-        &mut control,
-        AuthMessage::AuthConfirm(confirm_msg(wire_sig(&a.sign(&t_client)))),
+    // Machine level (Rev 7): that same-identity configuration is a
+    // self-connection, refused at AUTH_INIT before any proof is exchanged.
+    let mut server = start_server(&pki, &a, &BINDING_A, &SERVER_NONCE);
+    let err = expect_err(deliver(
+        &mut server,
+        AuthMessage::AuthInit(init_msg(&CLIENT_NONCE, &a.wire)),
     ));
-    assert_eq!(outcome.peer_node_id(), a.key.node_id());
+    assert!(
+        matches!(err, AuthError::SelfConnection),
+        "expected SelfConnection, got {err:?}"
+    );
+    // Control: identical AUTH_INIT from a distinct identity proceeds.
+    let c = pki.enroll();
+    let mut control = start_server(&pki, &a, &BINDING_A, &SERVER_NONCE);
+    let req = expect_sign(deliver(
+        &mut control,
+        AuthMessage::AuthInit(init_msg(&CLIENT_NONCE, &c.wire)),
+    ));
+    assert_eq!(req.role, Role::Server);
 }
 
-// ADR-017 Testing obligations Negative "Reflection ... rejected on role"; Field rationale (role). Client direction.
+// ADR-017 Testing obligations Negative "Reflection ... rejected on role"; Field rationale (role); Negative "Peer certificate subject equals local subject (Rev 7)". Client direction.
 #[test]
 fn client_proof_reflected_back_to_client_as_auth_response_is_rejected_on_role() {
     let pki = Pki::new();
     let a = pki.enroll();
-    let run = honest_run(&pki, &a, &a, &BINDING_A, &CLIENT_NONCE, &SERVER_NONCE);
-    let client_proof = only_sig(&run.confirm.signatures);
-    let server_proof = only_sig(&run.response.signatures);
-    // The two proofs in one run cover transcripts that differ only in role.
-    assert_eq!(
-        differing_offsets(
-            run.client_req.signing_bytes.as_slice(),
-            run.server_req.signing_bytes.as_slice()
-        ),
-        vec![ROLE_OFFSET]
+    let t_client = transcript(
+        AUTH_ROLE_CLIENT,
+        &BINDING_A,
+        &a,
+        &a,
+        &CLIENT_NONCE,
+        &SERVER_NONCE,
     );
+    let t_server = transcript(
+        AUTH_ROLE_SERVER,
+        &BINDING_A,
+        &a,
+        &a,
+        &CLIENT_NONCE,
+        &SERVER_NONCE,
+    );
+    assert_eq!(differing_offsets(&t_client, &t_server), vec![ROLE_OFFSET]);
 
-    // A's own client proof reflected to A (as client) inside AUTH_RESPONSE.
+    // Rejected on role: A's role-Client proof does not verify as a role-Server proof.
+    let pk = PublicKey::from_bytes(&a.key.public_key_bytes()).expect("valid key");
+    let client_proof = a.sign(&t_client);
+    let err = pk
+        .verify(&t_server, &client_proof)
+        .expect_err("reflected proof must not verify in the other role");
+    assert!(
+        matches!(err, mw_crypto::Error::VerificationFailed),
+        "expected VerificationFailed, got {err:?}"
+    );
+    pk.verify(&t_client, &client_proof)
+        .expect("proof verifies in its own role");
+
+    // Machine level (Rev 7): A's own certificate in AUTH_RESPONSE is a self-connection.
     let (mut client, _) = start_client(&pki, &a, &BINDING_A, &CLIENT_NONCE);
-    assert_auth_proof_invalid(deliver(
+    let err = expect_err(deliver(
         &mut client,
-        AuthMessage::AuthResponse(response_msg(&SERVER_NONCE, &a.wire, client_proof)),
+        AuthMessage::AuthResponse(response_msg(
+            &SERVER_NONCE,
+            &a.wire,
+            wire_sig(&client_proof),
+        )),
     ));
-
-    // Control: same response, the role-Server proof: accepted.
+    assert!(
+        matches!(err, AuthError::SelfConnection),
+        "expected SelfConnection, got {err:?}"
+    );
+    // Control: a distinct server identity with its honest proof proceeds.
+    let s = pki.enroll();
+    let s_proof = s.sign(&transcript(
+        AUTH_ROLE_SERVER,
+        &BINDING_A,
+        &a,
+        &s,
+        &CLIENT_NONCE,
+        &SERVER_NONCE,
+    ));
     let (mut control, _) = start_client(&pki, &a, &BINDING_A, &CLIENT_NONCE);
     let req = expect_sign(deliver(
         &mut control,
-        AuthMessage::AuthResponse(response_msg(&SERVER_NONCE, &a.wire, server_proof)),
+        AuthMessage::AuthResponse(response_msg(&SERVER_NONCE, &s.wire, wire_sig(&s_proof))),
     ));
     assert_eq!(req.role, Role::Client);
 }

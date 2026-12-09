@@ -14,3 +14,12 @@ mw-crypto = { path = "../mw-crypto" }
 mw-identity = { path = "../mw-identity" }
 mw-proto = { path = "../mw-proto" }
 thiserror = { workspace = true }
+
+[features]
+# ADR-017 INV-5 (Rev 7): exposes `AuthOutcome::new_unverified_for_tests`.
+# Test-only. No shipping binary may enable it.
+test-support = []
+
+[dev-dependencies]
+# mw-session's own integration tests need the test constructor.
+mw-session = { path = ".", features = ["test-support"] }

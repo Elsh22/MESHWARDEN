@@ -567,6 +567,7 @@ dependencies = [
  "mw-crypto",
  "mw-identity",
  "mw-proto",
+ "mw-session",
  "thiserror",
 ]
 

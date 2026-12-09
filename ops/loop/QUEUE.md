@@ -224,12 +224,13 @@ Base: 09dfd51. Harness commit 385188a, then workspace cargo fmt 09dfd51, which a
 
 ## Slice 5: mw-session::driver (ADR-017 Revision 7)
 
-- [ ] T10 Slice 5a: driver prerequisites
+- [x] T10 Slice 5a: driver prerequisites (commit: see log)
   Needs: T9, ADR-017 Revision 7 committed
   Cite: ADR-017 INV-5, Division of responsibility (machine and driver
         bullets), Failure behavior (SelfConnection row)
   Scope: crates/mw-session/**, crates/mw-crypto/src/**, crates/mw-crypto/tests/**
-         (test-author), crates/mw-session/tests/** (test-author)
+         (test-author), crates/mw-session/tests/** (test-author), Cargo.lock
+         (added at T10 review round 1: the self dev-dependency adds one lock line)
   Do: (1) move `AuthOutcome::new_unverified_for_tests` behind a `test-support`
   cargo feature of mw-session; mw-session's own tests enable it through a
   dev-dependency on itself or an equivalent, and no non-test build exposes it.

@@ -75,6 +75,17 @@ pub enum AuthError {
     #[error("peer authentication proof does not verify")]
     AuthProofInvalid,
 
+    /// Failure behavior: "Peer certificate subject equals local certificate
+    /// subject (Rev 7)" (Negative row of the same name). Checked on both
+    /// roles only after the peer certificate decodes and verifies, so a
+    /// same-subject certificate that fails `verify` reports that failure
+    /// instead. Proven by the tests in `tests/self_connection.rs`, for
+    /// example `server_same_subject_certificate_with_bad_issuer_signature_is_bad_signature_not_self_connection`.
+    /// The check also runs before the client verifies the server proof; no
+    /// written rule requires that order, so no test asserts it.
+    #[error("peer certificate subject equals the local subject")]
+    SelfConnection,
+
     /// LOCAL fault, not a peer error: this node's own certificate failed
     /// `NodeCertificate::verify` against the supplied issuer key at the
     /// supplied `now`. Raised only by the `AuthMachine` constructors, before

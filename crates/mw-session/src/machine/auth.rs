@@ -182,8 +182,8 @@ impl AuthMachine {
     ///
     /// Order: version, exact lengths, nonce reuse, signature list, signature
     /// algorithm, peer certificate (decode, then `verify` in the ADR-017
-    /// "Certificate validation ordering"), node ids, proof. Structural and
-    /// cheap checks come before cryptographic ones.
+    /// "Certificate validation ordering"), self-connection, node ids, proof.
+    /// Structural and cheap checks come before cryptographic ones.
     fn client_on_response(
         &self,
         response: &AuthResponse,
@@ -208,6 +208,7 @@ impl AuthMachine {
             &fixed.issuer_public_key,
             fixed.now,
         )?;
+        reject_self_connection(&fixed.local, &peer)?;
 
         let client_node_id = transcript_node_id(fixed.local.subject(), Role::Client)?;
         let server_node_id = transcript_node_id(peer.subject, Role::Server)?;
@@ -243,9 +244,9 @@ impl AuthMachine {
     ///
     /// Order mirrors `client_on_response` without the signature list, which
     /// `AUTH_INIT` does not carry: version, exact length, nonce reuse, peer
-    /// certificate (decode, then `verify`), node ids. The outcome is computed
-    /// here but kept until `AUTH_CONFIRM` validates (ADR-017 "Transition
-    /// points").
+    /// certificate (decode, then `verify`), self-connection, node ids. The
+    /// outcome is computed here but kept until `AUTH_CONFIRM` validates
+    /// (ADR-017 "Transition points").
     fn server_on_init(&self, init: &AuthInit) -> Result<(State, AuthOutput), AuthError> {
         let fixed = &self.fixed;
         if init.auth_version != AUTH_VERSION_V1 {
@@ -266,6 +267,7 @@ impl AuthMachine {
             &fixed.issuer_public_key,
             fixed.now,
         )?;
+        reject_self_connection(&fixed.local, &peer)?;
 
         let client_node_id = transcript_node_id(peer.subject, Role::Client)?;
         let server_node_id = transcript_node_id(fixed.local.subject(), Role::Server)?;
@@ -548,6 +550,19 @@ fn peer_certificate(
         other => certificate_error(other),
     })?;
     Ok(cert)
+}
+
+/// ADR-017 "Division of responsibility" (machine, Rev 7): a verified peer
+/// certificate whose subject is the local subject is `SelfConnection`.
+fn reject_self_connection(
+    local: &LocalCertificate,
+    peer: &NodeCertificate,
+) -> Result<(), AuthError> {
+    if peer.subject == local.subject() {
+        Err(AuthError::SelfConnection)
+    } else {
+        Ok(())
+    }
 }
 
 /// Maps a peer-certificate failure to the ADR-017 "Failure behavior" row.
