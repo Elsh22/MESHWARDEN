@@ -259,7 +259,7 @@ Base: 09dfd51. Harness commit 385188a, then workspace cargo fmt 09dfd51, which a
   config does a full handshake.
   Commit: feat(transport): disable resumption and 0-RTT, test TLS 1.2 refusal
 
-- [ ] T12 Slice 5c: driver handshake
+- [x] T12 Slice 5c: driver handshake (commit: see log)
   Needs: T11
   Cite: ADR-017 Authentication flow, Transition points, Hello in v1 sessions,
         Pre-authentication resource bounds (single buffering rule, cumulative
@@ -307,7 +307,10 @@ Base: 09dfd51. Harness commit 385188a, then workspace cargo fmt 09dfd51, which a
   Tests (test-author): expiry at exactly equal fails and one second before
   passes, for all three operations; a frame coalesced after an invalid
   AUTH_CONFIRM is never processed; client frames written right after
-  AUTH_CONFIRM are delivered after server validation.
+  AUTH_CONFIRM are delivered after server validation; a HELLO frame received
+  after authentication (including one coalesced after AUTH_CONFIRM, which T12
+  returns unprocessed) is ProtocolViolation and closes (ADR-017 "Hello in v1
+  sessions"; carried over from T12 at its review round 1).
   Commit: feat(session): AuthenticatedSession with now-checked operations
 
 - [ ] T14 Slice 5 close-out

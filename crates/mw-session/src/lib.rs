@@ -6,8 +6,10 @@
 //! ownership"). The "mw-session structure (ADR-017)" step of
 //! `xtask/gate.sh` enforces that edge with `cargo tree`.
 //!
-//! [`machine`] is the pure authentication core. The async `driver` that owns
-//! the TLS stream lands in Slice 5. Only `machine` is sans-I/O; the crate as a
-//! whole is not (ADR-017 "Division of responsibility").
+//! [`machine`] is the pure authentication core. [`driver`] is the async layer
+//! that owns the TLS stream and drives the machine. Only `machine` is
+//! sans-I/O; the crate as a whole is not (ADR-017 "Division of
+//! responsibility").
 
+pub mod driver;
 pub mod machine;

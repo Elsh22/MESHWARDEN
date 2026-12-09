@@ -568,7 +568,10 @@ dependencies = [
  "mw-identity",
  "mw-proto",
  "mw-session",
+ "mw-transport",
+ "rustls",
  "thiserror",
+ "tokio",
 ]
 
 [[package]]

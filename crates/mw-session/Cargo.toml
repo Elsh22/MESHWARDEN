@@ -8,12 +8,15 @@ rust-version.workspace = true
 [dependencies]
 # ADR-017 "Crate ownership": mw-session composes mw-crypto, mw-identity, and
 # mw-proto. It must never depend on mw-trust (checked by the "mw-session
-# structure" step of xtask/gate.sh). The mw-transport edge, tokio, and rustls
-# arrive with the driver in Slice 5.
+# structure" step of xtask/gate.sh). The driver declares mw-transport, tokio,
+# and rustls (Rev 7); the machine uses none of them (purity check).
 mw-crypto = { path = "../mw-crypto" }
 mw-identity = { path = "../mw-identity" }
 mw-proto = { path = "../mw-proto" }
+mw-transport = { path = "../mw-transport" }
+rustls = { workspace = true }
 thiserror = { workspace = true }
+tokio = { workspace = true }
 
 [features]
 # ADR-017 INV-5 (Rev 7): exposes `AuthOutcome::new_unverified_for_tests`.
@@ -23,3 +26,5 @@ test-support = []
 [dev-dependencies]
 # mw-session's own integration tests need the test constructor.
 mw-session = { path = ".", features = ["test-support"] }
+# Driver tests: paused time for the handshake timeout (no real sleeps).
+tokio = { workspace = true, features = ["test-util"] }
