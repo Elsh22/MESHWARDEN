@@ -24,6 +24,7 @@ grep -E '^test result' "$log" | awk '{p+=$4; f+=$6} END {printf "tests: %d passe
 if [ "${MW_SKIP_MUSL:-0}" != 1 ]; then
   step "static musl build"
   cargo build --workspace --locked --target x86_64-unknown-linux-musl
+  cargo build --workspace --locked --target aarch64-unknown-linux-musl
 fi
 
 step "crypto boundary"

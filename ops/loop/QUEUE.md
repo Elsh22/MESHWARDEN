@@ -22,6 +22,11 @@ Base: 09dfd51. Harness commit 385188a, then workspace cargo fmt 09dfd51, which a
 - T3 node ids (confirmed 2026-12-06): node ids never travel on the wire, so both come from certificate subjects. The ADR parse and subject checks still run but cannot fail at machine level. Tests record those rows as unreachable rather than faking them. Record in the T9 memo for ADR-017 Rev 7.
 - Overnight run (confirmed 2026-12-06): stop at T9 as written. Do not start Slice 5. Commits stay local; the maintainer pushes.
 - Slice 5 authorized (confirmed 2026-12-08) for T10 to T14 below. ADR-017 is Revision 7: Hello option C, cumulative pre-auth bytes, and the other memo decisions are normative there; cite the ADR, not this file. Demo config defaults: policy_max_session_duration 3 600 s, handshake timeout 10 s. T15 onward also needs the maintainer answers listed in T15's Needs line.
+- T13 post-authentication codes (confirmed 2026-12-09, option C of the T13 BLOCKED note): wire-registry allocation rule 4 binds mw-session after authentication too. No application message code exists yet, so `recv_frame` delivers no application frame: `0x0000` and every unallocated code are `UnknownMessageType`, `HELLO` and `AUTH_*` are `ProtocolViolation`, and each closes. `send_frame` may take a raw `u16` code until a code is allocated; document that the peer rejects it. Application codes are decided with the relay demo (T17 memo), not before.
+- Post-authentication frame bound (confirmed 2026-12-09): `recv_frame` checks the declared length against `mw_proto::MAX_PAYLOAD_LEN` (16 MiB) from the header before allocating; `MAX_PAYLOAD_LEN + 1` is `LimitExceeded`. Test both edges.
+- D1 identity files (confirmed 2026-12-09): `docs/spec/identity-files.md` is normative for `node.key`, `node.cert`, `ca.key`, `ca.pub`.
+- D2 binary dependencies (confirmed 2026-12-09): `serde_json` may be added as a workspace dependency for JSON Lines logs in binaries only. No CLI parsing crate; parse arguments with std.
+- D3 Pi build (confirmed 2026-12-09): `aarch64-unknown-linux-musl` is a pinned toolchain target, linked with `rust-lld`, and built by the gate's musl step.
 
 ## Maintainer-only (always STOP, never decide)
 - Any edit to docs/adr/** or docs/spec/** (ADR revisions, amendments, rows).
@@ -301,13 +306,16 @@ Base: 09dfd51. Harness commit 385188a, then workspace cargo fmt 09dfd51, which a
   receive frame, and peer identity query each take `now` and return
   `SessionExpired` when `now >= session_valid_until`, doing no work. Server
   never decodes a frame trailing AUTH_CONFIRM until it validates; on failure
-  it closes and discards buffered bytes. Application frames carry no new
-  message code in this task (use the existing frame layer; do not allocate a
-  code).
+  it closes and discards buffered bytes. Post-authentication codes and the
+  frame bound follow "Decisions in force" (T13 option C, 16 MiB bound).
   Tests (test-author): expiry at exactly equal fails and one second before
   passes, for all three operations; a frame coalesced after an invalid
-  AUTH_CONFIRM is never processed; client frames written right after
-  AUTH_CONFIRM are delivered after server validation; a HELLO frame received
+  AUTH_CONFIRM is never processed; a client frame with code 0x0005 written
+  right after AUTH_CONFIRM is processed only after server validation, observed
+  as `UnknownMessageType` for 0x0005 from the first `recv_frame` after a valid
+  AUTH_CONFIRM and never surfaced after an invalid one; post-auth frame length
+  at MAX_PAYLOAD_LEN passes the bound check and MAX_PAYLOAD_LEN + 1 is
+  LimitExceeded before allocation; a HELLO frame received
   after authentication (including one coalesced after AUTH_CONFIRM, which T12
   returns unprocessed) is ProtocolViolation and closes (ADR-017 "Hello in v1
   sessions"; carried over from T12 at its review round 1).
@@ -327,16 +335,18 @@ Base: 09dfd51. Harness commit 385188a, then workspace cargo fmt 09dfd51, which a
 ## Demo: two machines, one mutual authentication
 
 - [ ] T15 mw-ca minimal
-  Needs: T14, and maintainer answers recorded in Decisions in force for:
-         D1 key and certificate files at rest (format, permissions, where the
-         schema lives), D2 binary dependencies (CLI parsing and log output
-         crates, or std only)
+  Needs: T14 (D1 and D2 are recorded in Decisions in force)
   Cite: ADR-017 Certificate representations, Short certificate lifetimes
         (Coupled decisions), naming.mdc (anyhow in binaries, JSON Lines logs)
-  Scope: bin/mw-ca/**, crates/mw-identity/src/** (key load/save only, per D1),
-         tests under the touched crates (test-author)
+  Scope: bin/mw-ca/**, crates/mw-identity/src/** (key load/save only, per
+         docs/spec/identity-files.md), Cargo.toml and Cargo.lock (serde_json
+         workspace dependency only, D2), tests under the touched crates
+         (test-author)
   Do: `mw-ca init` creates a CA keypair; `mw-ca issue` signs a node
-  certificate for a node public key with a validity window; files per D1.
+  certificate for a node public key with a validity window; files per
+  docs/spec/identity-files.md, with tests for each of its rules (exact
+  lengths, 0600 and refusal of group or world readable secrets, no overwrite,
+  consistency check).
   Commit: feat(ca): minimal certificate issuance
 
 - [ ] T16 mw-agent minimal
