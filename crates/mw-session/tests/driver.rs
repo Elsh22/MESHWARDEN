@@ -33,8 +33,8 @@ use mw_proto::{
     MAX_CERTIFICATE_WIRE_BYTES, MessageType, WireSignature, WireVersion,
 };
 use mw_session::driver::{
-    DriverConfig, DriverError, Handshake, MAX_PREAUTH_UNPROCESSED_BYTES, authenticate_client,
-    authenticate_server,
+    AuthenticatedSession, DriverConfig, DriverError, MAX_PREAUTH_UNPROCESSED_BYTES,
+    authenticate_client, authenticate_server,
 };
 use mw_session::machine::{
     AuthError, AuthInput, AuthMachine, AuthMessage, AuthOutcome, AuthOutput, AuthStart,
@@ -376,7 +376,7 @@ async fn server_vs_raw_client(
     first: Script,
     second: Option<Script>,
 ) -> (
-    Result<Handshake<impl AsyncRead + AsyncWrite + Unpin>, DriverError>,
+    Result<AuthenticatedSession<impl AsyncRead + AsyncWrite + Unpin>, DriverError>,
     RawPeer<impl AsyncRead + AsyncWrite + Unpin, usize>,
 ) {
     let (client_io, server_io, server_tls) = tls_parts();
@@ -436,7 +436,7 @@ async fn client_vs_raw_server(
     respond: Script,
     finish: bool,
 ) -> (
-    Result<Handshake<impl AsyncRead + AsyncWrite + Unpin>, DriverError>,
+    Result<AuthenticatedSession<impl AsyncRead + AsyncWrite + Unpin>, DriverError>,
     RawPeer<impl AsyncRead + AsyncWrite + Unpin, Option<AuthOutcome>>,
 ) {
     let (client_io, server_io, server_tls) = tls_parts();
@@ -495,8 +495,8 @@ async fn delayed_pair(
     client_delay: Duration,
     server_delay: Duration,
 ) -> (
-    Result<Handshake<impl AsyncRead + AsyncWrite + Unpin>, DriverError>,
-    Result<Handshake<impl AsyncRead + AsyncWrite + Unpin>, DriverError>,
+    Result<AuthenticatedSession<impl AsyncRead + AsyncWrite + Unpin>, DriverError>,
+    Result<AuthenticatedSession<impl AsyncRead + AsyncWrite + Unpin>, DriverError>,
 ) {
     let (client_io, server_io, server_tls) = tls_parts();
     let ccfg = config(&m.client, &m.issuer);
@@ -528,8 +528,8 @@ async fn delayed_pair(
 async fn honest_pair(
     m: &Mesh,
 ) -> (
-    Result<Handshake<impl AsyncRead + AsyncWrite + Unpin>, DriverError>,
-    Result<Handshake<impl AsyncRead + AsyncWrite + Unpin>, DriverError>,
+    Result<AuthenticatedSession<impl AsyncRead + AsyncWrite + Unpin>, DriverError>,
+    Result<AuthenticatedSession<impl AsyncRead + AsyncWrite + Unpin>, DriverError>,
 ) {
     delayed_pair(m, Duration::ZERO, Duration::ZERO).await
 }
@@ -539,7 +539,7 @@ async fn honest_pair(
 // ---------------------------------------------------------------------------
 
 #[track_caller]
-fn expect_err<S>(r: Result<Handshake<S>, DriverError>) -> DriverError {
+fn expect_err<S>(r: Result<AuthenticatedSession<S>, DriverError>) -> DriverError {
     match r {
         Ok(h) => panic!("expected a driver error, got success {h:?}"),
         Err(e) => e,
@@ -547,10 +547,21 @@ fn expect_err<S>(r: Result<Handshake<S>, DriverError>) -> DriverError {
 }
 
 #[track_caller]
-fn expect_ok<S>(r: Result<Handshake<S>, DriverError>) -> Handshake<S> {
+fn expect_ok<S>(r: Result<AuthenticatedSession<S>, DriverError>) -> AuthenticatedSession<S> {
     match r {
         Ok(h) => h,
         Err(e) => panic!("expected success, got {e:?}"),
+    }
+}
+
+/// The session's verified peer identity at `NOW`, which every fixture
+/// certificate window and the policy cover (ADR-017 "Session validity and
+/// expiry": `session_valid_until` is `NOW + POLICY` here).
+#[track_caller]
+fn outcome<S: AsyncRead + AsyncWrite + Unpin>(s: &mut AuthenticatedSession<S>) -> &AuthOutcome {
+    match s.peer_identity(NOW) {
+        Ok(o) => o,
+        Err(e) => panic!("peer_identity at NOW failed: {e:?}"),
     }
 }
 
@@ -642,27 +653,27 @@ fn assert_timeout(e: DriverError) {
 
 /// Server-side success: the peer is the raw client, nothing trailing.
 #[track_caller]
-fn assert_server_ok_clean<S, P>(
+fn assert_server_ok_clean<S: AsyncRead + AsyncWrite + Unpin, P>(
     m: &Mesh,
-    r: Result<Handshake<S>, DriverError>,
+    r: Result<AuthenticatedSession<S>, DriverError>,
     peer: &RawPeer<P, usize>,
 ) {
-    let h = expect_ok(r);
-    assert_eq!(h.outcome.peer_node_id(), m.client.ks.node_id());
-    assert_eq!(h.unprocessed, Vec::<u8>::new());
+    let mut h = expect_ok(r);
+    assert_eq!(outcome(&mut h).peer_node_id(), m.client.ks.node_id());
+    assert_eq!(h.buffered_for_tests(), &[] as &[u8]);
     assert!(peer.log.is_ok(), "raw client failed: {:?}", peer.log);
 }
 
 /// Client-side success: the raw server accepted the client's AUTH_CONFIRM.
 #[track_caller]
-fn assert_client_ok_clean<S, P>(
+fn assert_client_ok_clean<S: AsyncRead + AsyncWrite + Unpin, P>(
     m: &Mesh,
-    r: Result<Handshake<S>, DriverError>,
+    r: Result<AuthenticatedSession<S>, DriverError>,
     peer: &RawPeer<P, Option<AuthOutcome>>,
 ) {
-    let h = expect_ok(r);
-    assert_eq!(h.outcome.peer_node_id(), m.server.ks.node_id());
-    assert_eq!(h.unprocessed, Vec::<u8>::new());
+    let mut h = expect_ok(r);
+    assert_eq!(outcome(&mut h).peer_node_id(), m.server.ks.node_id());
+    assert_eq!(h.buffered_for_tests(), &[] as &[u8]);
     match &peer.log {
         Ok(Some(o)) => assert_eq!(o.peer_node_id(), m.client.ks.node_id()),
         other => panic!("raw server did not authenticate the client: {other:?}"),
@@ -836,17 +847,17 @@ fn control_fixture_certificates_verify_at_now() {
 async fn mutual_authentication_succeeds_with_peer_node_ids_and_capabilities() {
     let m = mesh();
     let (c, s) = honest_pair(&m).await;
-    let c = expect_ok(c);
-    let s = expect_ok(s);
+    let mut c = expect_ok(c);
+    let mut s = expect_ok(s);
 
-    assert_eq!(c.outcome.peer_node_id(), m.server.ks.node_id());
-    assert_eq!(s.outcome.peer_node_id(), m.client.ks.node_id());
-    assert_eq!(c.outcome.capability_codes(), &m.server.caps[..]);
-    assert_eq!(s.outcome.capability_codes(), &m.client.caps[..]);
-    assert_eq!(c.outcome.authenticated_at(), NOW);
-    assert_eq!(s.outcome.authenticated_at(), NOW);
-    assert_eq!(c.unprocessed, Vec::<u8>::new());
-    assert_eq!(s.unprocessed, Vec::<u8>::new());
+    assert_eq!(outcome(&mut c).peer_node_id(), m.server.ks.node_id());
+    assert_eq!(outcome(&mut s).peer_node_id(), m.client.ks.node_id());
+    assert_eq!(outcome(&mut c).capability_codes(), &m.server.caps[..]);
+    assert_eq!(outcome(&mut s).capability_codes(), &m.client.caps[..]);
+    assert_eq!(outcome(&mut c).authenticated_at(), NOW);
+    assert_eq!(outcome(&mut s).authenticated_at(), NOW);
+    assert_eq!(c.buffered_for_tests(), &[] as &[u8]);
+    assert_eq!(s.buffered_for_tests(), &[] as &[u8]);
 }
 
 // ---------------------------------------------------------------------------
@@ -1170,7 +1181,7 @@ async fn server_known_auth_code_instead_of_auth_confirm_is_protocol_violation() 
     }
 }
 
-// ADR-017 "Application frames after AUTH_CONFIRM" obligations 1-3, Transition points (server); the T12 half of "HELLO after AUTH_CONFIRM": a coalesced HELLO is not interpreted and is returned in unprocessed.
+// ADR-017 "Application frames after AUTH_CONFIRM" obligations 1-3, Transition points (server); the T12 half of "HELLO after AUTH_CONFIRM": a coalesced HELLO is not interpreted and stays buffered in the session (its post-auth rejection is in tests/session.rs).
 #[tokio::test(start_paused = true)]
 async fn server_hello_coalesced_after_auth_confirm_is_returned_unprocessed() {
     let m = mesh();
@@ -1186,9 +1197,10 @@ async fn server_hello_coalesced_after_auth_confirm_is_returned_unprocessed() {
         })),
     )
     .await;
-    let h = expect_ok(r);
-    assert_eq!(h.outcome.peer_node_id(), m.client.ks.node_id());
-    assert_eq!(h.unprocessed, hello);
+    let mut h = expect_ok(r);
+    assert_eq!(h.buffered_for_tests(), &hello[..]);
+    assert_eq!(outcome(&mut h).peer_node_id(), m.client.ks.node_id());
+    assert_eq!(h.buffered_for_tests(), &hello[..]);
     assert!(peer.log.is_ok(), "raw client failed: {:?}", peer.log);
 }
 
@@ -1219,11 +1231,11 @@ async fn server_cumulative_preauth_bytes_at_16384_passes_with_padding_unprocesse
         Some(confirm_padded_to(16_384, pad.clone())),
     )
     .await;
-    let h = expect_ok(r);
+    let mut h = expect_ok(r);
     assert_eq!(peer.log.as_ref().ok(), Some(&16_384usize), "{:?}", peer.log);
     assert!(pad.get() > 10_000, "padding dominates: {}", pad.get());
-    assert_eq!(h.outcome.peer_node_id(), m.client.ks.node_id());
-    assert_eq!(h.unprocessed, vec![PAD; pad.get()]);
+    assert_eq!(outcome(&mut h).peer_node_id(), m.client.ks.node_id());
+    assert_eq!(h.buffered_for_tests(), &vec![PAD; pad.get()][..]);
 }
 
 // ADR-017 "The single buffering rule" (cumulative reading, Rev 7): "Bytes trailing AUTH_CONFIRM ... count", "no additional post-AUTH_CONFIRM allowance". Server at 16 385: LimitExceeded.
@@ -1260,10 +1272,10 @@ async fn client_cumulative_preauth_bytes_at_16384_passes_with_padding_unprocesse
         true,
     )
     .await;
-    let h = expect_ok(r);
+    let mut h = expect_ok(r);
     assert!(pad.get() > 10_000, "padding dominates: {}", pad.get());
-    assert_eq!(h.outcome.peer_node_id(), m.server.ks.node_id());
-    assert_eq!(h.unprocessed, vec![PAD; pad.get()]);
+    assert_eq!(outcome(&mut h).peer_node_id(), m.server.ks.node_id());
+    assert_eq!(h.buffered_for_tests(), &vec![PAD; pad.get()][..]);
     match &peer.log {
         Ok(Some(o)) => assert_eq!(o.peer_node_id(), m.client.ks.node_id()),
         other => panic!("raw server did not authenticate the client: {other:?}"),
@@ -1568,11 +1580,23 @@ async fn handshake_timeout_covers_the_tls_handshake() {
 
     // Controls: the same delays at 9 s complete inside the timeout.
     let (c, s) = delayed_pair(&m, TIMEOUT - Duration::from_secs(1), Duration::ZERO).await;
-    assert_eq!(expect_ok(s).outcome.peer_node_id(), m.client.ks.node_id());
-    assert_eq!(expect_ok(c).outcome.peer_node_id(), m.server.ks.node_id());
+    assert_eq!(
+        outcome(&mut expect_ok(s)).peer_node_id(),
+        m.client.ks.node_id()
+    );
+    assert_eq!(
+        outcome(&mut expect_ok(c)).peer_node_id(),
+        m.server.ks.node_id()
+    );
     let (c, s) = delayed_pair(&m, Duration::ZERO, TIMEOUT - Duration::from_secs(1)).await;
-    assert_eq!(expect_ok(s).outcome.peer_node_id(), m.client.ks.node_id());
-    assert_eq!(expect_ok(c).outcome.peer_node_id(), m.server.ks.node_id());
+    assert_eq!(
+        outcome(&mut expect_ok(s)).peer_node_id(),
+        m.client.ks.node_id()
+    );
+    assert_eq!(
+        outcome(&mut expect_ok(c)).peer_node_id(),
+        m.server.ks.node_id()
+    );
 }
 
 // ADR-017 Failure behavior "Fail closed, always"; Timeouts: a deadline that overflows the clock must not mean "no timeout". Duration::MAX, silent peers.

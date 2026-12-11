@@ -29,6 +29,9 @@
 //! - One handshake timeout over the TLS handshake and authentication
 //!   ("Timeouts"); see `within_handshake_timeout`.
 //!
+//! On success the driver builds the [`AuthenticatedSession`], the only place
+//! that type is constructed (ADR-017 INV-5); see the `session` submodule.
+//!
 //! Every failure drops the stream, which closes the connection. Nothing is
 //! sent to the peer about why. The negative tests check this with
 //! `assert_closed`: the peer's next read sees end of stream with no bytes.
@@ -53,9 +56,13 @@ use mw_transport::{ChannelBinding, Unauthenticated};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 
 use crate::machine::{
-    AlgorithmField, AlgorithmRejection, AuthError, AuthInput, AuthMachine, AuthMessage,
-    AuthOutcome, AuthOutput, AuthStart, ExactLengthField, LocalCertificate, ViolationKind,
+    AlgorithmField, AlgorithmRejection, AuthError, AuthInput, AuthMachine, AuthMessage, AuthOutput,
+    AuthStart, ExactLengthField, LocalCertificate, ViolationKind,
 };
+
+mod session;
+
+pub use session::{AuthenticatedSession, SessionError};
 
 /// ADR-017 "Pre-authentication resource bounds": total bytes the driver may
 /// read before authentication completes. Restated here because `mw-proto`
@@ -86,32 +93,6 @@ pub struct DriverConfig<'k> {
     /// Measured from TLS handshake start to the transition point (ADR-017
     /// "Timeouts").
     pub handshake_timeout: Duration,
-}
-
-/// A completed authentication handshake.
-///
-/// Not an `AuthenticatedSession`: that type arrives in Slice 5d. The stream
-/// is still the `Unauthenticated<S>` wrapper.
-pub struct Handshake<S> {
-    /// The verified result from the machine.
-    pub outcome: AuthOutcome,
-    /// The TLS stream, positioned after the bytes in `unprocessed`.
-    pub stream: Unauthenticated<S>,
-    /// Bytes read from the stream before the transition point that the
-    /// driver did not interpret, such as application frames the client wrote
-    /// right after `AUTH_CONFIRM` (ADR-017 "Application frames after
-    /// `AUTH_CONFIRM`", obligation 2). They counted toward the
-    /// pre-authentication budget.
-    pub unprocessed: Vec<u8>,
-}
-
-impl<S> core::fmt::Debug for Handshake<S> {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("Handshake")
-            .field("outcome", &self.outcome)
-            .field("unprocessed_len", &self.unprocessed.len())
-            .finish_non_exhaustive()
-    }
 }
 
 /// Why the driver failed. Every variant means the connection was closed.
@@ -214,14 +195,15 @@ pub enum DriverError {
 /// `|s| s.channel_binding()`. `now` is Unix seconds for certificate validity
 /// and `authenticated_at`.
 ///
-/// Returns after `AUTH_CONFIRM` has been written and flushed, without waiting
-/// for any acknowledgement (ADR-017 "Transition points").
+/// Returns the [`AuthenticatedSession`] after `AUTH_CONFIRM` has been written
+/// and flushed, without waiting for any acknowledgement (ADR-017 "Transition
+/// points").
 pub async fn authenticate_client<S, H, B>(
     config: &DriverConfig<'_>,
     tls_handshake: H,
     channel_binding: B,
     now: u64,
-) -> Result<Handshake<S>, DriverError>
+) -> Result<AuthenticatedSession<S>, DriverError>
 where
     S: AsyncRead + AsyncWrite + Unpin,
     H: Future<Output = mw_transport::Result<Unauthenticated<S>>>,
@@ -239,15 +221,19 @@ where
 /// Runs the server (TLS responder) side of ADR-017 "Authentication flow",
 /// starting with the TLS handshake (normally `mw_transport::accept(..)`).
 ///
-/// Arguments are as for [`authenticate_client`]. Returns only after
-/// `AUTH_CONFIRM` has validated (ADR-017 "Transition points"); bytes that
-/// arrived after it are returned unread in [`Handshake::unprocessed`].
+/// Arguments are as for [`authenticate_client`]. Returns the
+/// [`AuthenticatedSession`] only after `AUTH_CONFIRM` has validated (ADR-017
+/// "Transition points", INV-12). Bytes that arrived after `AUTH_CONFIRM` are
+/// passed to the session uninterpreted, and its first
+/// [`recv_frame`](AuthenticatedSession::recv_frame) reads them. If
+/// `AUTH_CONFIRM` fails, they are dropped with the stream, unprocessed
+/// (ADR-017 "Application frames after `AUTH_CONFIRM`", obligation 4).
 pub async fn authenticate_server<S, H, B>(
     config: &DriverConfig<'_>,
     tls_handshake: H,
     channel_binding: B,
     now: u64,
-) -> Result<Handshake<S>, DriverError>
+) -> Result<AuthenticatedSession<S>, DriverError>
 where
     S: AsyncRead + AsyncWrite + Unpin,
     H: Future<Output = mw_transport::Result<Unauthenticated<S>>>,
@@ -268,7 +254,8 @@ where
 /// would overflow the clock is replaced by [`OVERFLOW_FALLBACK_TIMEOUT`], so it
 /// still expires and never means "no timeout" (ADR-017 "Failure behavior":
 /// fail closed). tokio's own overflow cap is not used because it never fires
-/// on a paused clock. Proven by
+/// on a paused clock. The cap is applied to the duration, so the driver reads
+/// no clock itself (T12 review round 2, Low finding 1). Proven by
 /// `server_with_silent_client_is_handshake_timeout_and_connection_closed`,
 /// `client_with_silent_server_is_handshake_timeout_and_connection_closed`,
 /// `handshake_timeout_covers_the_tls_handshake`, and
@@ -277,20 +264,16 @@ async fn within_handshake_timeout<T>(
     config: &DriverConfig<'_>,
     fut: impl Future<Output = Result<T, DriverError>>,
 ) -> Result<T, DriverError> {
-    let now = tokio::time::Instant::now();
-    let deadline = now
-        .checked_add(config.handshake_timeout)
-        .or_else(|| now.checked_add(OVERFLOW_FALLBACK_TIMEOUT))
-        // Unreachable on any real clock; expiring at once keeps it closed.
-        .unwrap_or(now);
-    tokio::time::timeout_at(deadline, fut)
+    let timeout = config.handshake_timeout.min(OVERFLOW_FALLBACK_TIMEOUT);
+    tokio::time::timeout(timeout, fut)
         .await
         .map_err(|_| DriverError::HandshakeTimeout)?
 }
 
-/// Used only when `now + handshake_timeout` overflows the clock. Thirty
-/// years, the same horizon tokio uses for its own far-future instant. Not an
-/// ADR-017 bound constant; it only keeps an absurd configuration finite.
+/// Upper cap on the configured handshake timeout, so `now + timeout` never
+/// overflows the clock. Thirty years, the same horizon tokio uses for its own
+/// far-future instant. Not an ADR-017 bound constant; it only keeps an absurd
+/// configuration finite.
 const OVERFLOW_FALLBACK_TIMEOUT: Duration = Duration::from_secs(30 * 365 * 86_400);
 
 /// Builds the machine's inputs: exporter value, fresh nonce, and the
@@ -324,7 +307,7 @@ async fn drive<S>(
     mut machine: AuthMachine,
     first: Option<AuthOutput>,
     stream: Unauthenticated<S>,
-) -> Result<Handshake<S>, DriverError>
+) -> Result<AuthenticatedSession<S>, DriverError>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
@@ -372,12 +355,10 @@ where
                 if let Some(confirm) = final_message {
                     io.write_message(&AuthMessage::AuthConfirm(confirm)).await?;
                 }
+                // The only construction site (ADR-017 INV-5): a successful
+                // `AuthOutcome` from the machine plus the stream.
                 let (stream, unprocessed) = io.into_parts();
-                return Ok(Handshake {
-                    outcome,
-                    stream,
-                    unprocessed,
-                });
+                return Ok(AuthenticatedSession::new(outcome, stream, unprocessed));
             }
         };
     }

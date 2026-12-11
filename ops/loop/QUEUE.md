@@ -294,7 +294,7 @@ Base: 09dfd51. Harness commit 385188a, then workspace cargo fmt 09dfd51, which a
   Roadmap: flip the rows this covers, with test names.
   Commit: feat(session): async authentication driver over Unauthenticated<S>
 
-- [ ] T13 Slice 5d: AuthenticatedSession and expiry
+- [x] T13 Slice 5d: AuthenticatedSession and expiry (commit: see log)
   Needs: T12
   Cite: ADR-017 INV-5, INV-12, INV-13, Application frames after AUTH_CONFIRM
         (server obligations 1 to 4), Session validity and expiry, Enforcement
