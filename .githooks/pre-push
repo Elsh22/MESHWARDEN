@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# The full gate before anything leaves this machine. macOS cannot link the
+# Linux musl targets, so they are skipped there; CI runs them on Linux.
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+if [ "$(uname -s)" = Darwin ]; then export MW_SKIP_MUSL="${MW_SKIP_MUSL:-1}"; fi
+bash xtask/gate.sh

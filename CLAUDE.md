@@ -41,6 +41,21 @@ the ADR-017 structural checks. Crate-local test runs never count as the gate.
 Plain, direct prose. No em dashes in new text. Cite ADR sections instead of
 restating them. Don't invent FR/NFR/SEC/THR/RSK/TST/DEM IDs.
 
+## Deterministic first
+Tools decide, models judge. Spend model turns only where no tool can answer.
+- Formatting, lint, build, tests, crate edges, and crypto boundaries are
+  decided by `cargo fmt`, `cargo clippy -D warnings`, `xtask/gate.sh`, and
+  `cargo tree`. Run them instead of reasoning about them.
+- `.claude/hooks/fmt-rust.sh` formats every edited `.rs` file. Never hand-fix
+  formatting.
+- `.githooks/pre-commit` runs the fast checks and `.githooks/pre-push` runs the
+  gate. CI (`.github/workflows/gate.yml`) runs the full gate on Linux,
+  including both musl targets and cargo-deny.
+- When an agent mistake recurs, encode it as a test, a gate step, or a hook,
+  not as more prose in this file.
+- pstack skills are for interactive sessions. Queue tasks follow
+  `ops/loop/PROCEDURE.md` only.
+
 ## Autonomous loop
 If `ops/loop/STATUS` says RUNNING, follow `ops/loop/PROCEDURE.md`.
 Roles: the main thread implements; the `test-author` subagent writes every file

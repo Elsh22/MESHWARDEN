@@ -12,6 +12,9 @@ cargo fmt --all -- --check
 step "build (all targets)"
 cargo build --workspace --all-targets --locked
 
+step "clippy"
+cargo clippy --workspace --all-targets --locked -- -D warnings
+
 step "test (workspace)"
 log=$(mktemp)
 if ! cargo test --workspace --locked --no-fail-fast >"$log" 2>&1; then

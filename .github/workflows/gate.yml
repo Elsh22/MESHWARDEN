@@ -1,0 +1,30 @@
+# The same gate as local, on Linux, so the musl builds (x86_64 and the
+# aarch64 Pi target) and GNU grep paths run on every push.
+name: gate
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain from rust-toolchain.toml
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cargo/bin/cargo-deny
+            target
+          key: gate-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: gate-${{ runner.os }}-
+      - name: cargo-deny
+        run: command -v cargo-deny || cargo install --locked cargo-deny
+      - name: Gate
+        run: bash xtask/gate.sh

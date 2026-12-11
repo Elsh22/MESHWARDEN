@@ -150,12 +150,12 @@ async fn tls12_only_client_is_refused_by_server_config_before_any_application_by
 
     // The server never yields an Unauthenticated stream, so no application
     // read (and therefore no authentication message) is possible.
-    let server_err = server.err().expect("server must not produce a stream");
+    let server_err = server.expect_err("server must not produce a stream");
     assert!(
         matches!(server_err, Error::Handshake(_)),
         "server: {server_err:?}"
     );
-    let client_err = client.err().expect("client must not produce a stream");
+    let client_err = client.expect_err("client must not produce a stream");
 
     // The refusal is a protocol-version refusal on both ends: the server
     // sees only a TLS 1.2 offer with TLS 1.2 disabled, and the client
@@ -201,12 +201,12 @@ async fn client_config_refuses_tls12_only_server() {
         connect(client_config(), localhost(), client_io),
         raw_accept(server_with_versions(&[&rustls::version::TLS12]), server_io)
     );
-    let client_err = client.err().expect("client must not produce a stream");
+    let client_err = client.expect_err("client must not produce a stream");
     assert!(
         matches!(client_err, Error::Handshake(_)),
         "client: {client_err:?}"
     );
-    let server_err = server.err().expect("server must not produce a stream");
+    let server_err = server.expect_err("server must not produce a stream");
     // The TLS 1.2-only server has TLS 1.2 enabled, so its "not offered or
     // enabled" verdict means client_config's ClientHello offered no TLS 1.2.
     assert_eq!(
@@ -240,7 +240,7 @@ async fn tls12_client_hello_passes_version_negotiation_on_a_tls12_server() {
         raw_connect(client_with_versions(&[&rustls::version::TLS12]), client_io),
         raw_accept(server_with_versions(&[&rustls::version::TLS12]), server_io)
     );
-    let server_err = server.err().expect("provider cannot complete TLS 1.2");
+    let server_err = server.expect_err("provider cannot complete TLS 1.2");
     assert_eq!(
         rustls_in_io(&server_err),
         Some(&rustls::Error::AlertReceived(
@@ -248,7 +248,7 @@ async fn tls12_client_hello_passes_version_negotiation_on_a_tls12_server() {
         )),
         "server: {server_err:?}"
     );
-    let client_err = client.err().expect("provider cannot complete TLS 1.2");
+    let client_err = client.expect_err("provider cannot complete TLS 1.2");
     assert_eq!(
         rustls_in_io(&client_err),
         Some(&rustls::Error::General(

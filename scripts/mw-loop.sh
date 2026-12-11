@@ -22,7 +22,7 @@ fi
 echo RUNNING > "$dir/STATUS"
 echo 0 > "$dir/.stop_blocks"
 
-prompt='Read CLAUDE.md, then follow ops/loop/PROCEDURE.md exactly for ONE task. Stop after committing it (or after writing BLOCKED/DONE). Prefer the Read and Grep tools over shell commands for reading files.'
+prompt='Read CLAUDE.md, then follow ops/loop/PROCEDURE.md exactly for ONE task. Stop after committing it (or after writing BLOCKED/DONE). Prefer the Read and Grep tools over shell commands for reading files. Do not invoke pstack or any other third-party skill: PROCEDURE.md is the only workflow for queue tasks.'
 
 i=0
 while [ "$i" -lt "$max" ]; do
