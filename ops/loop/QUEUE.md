@@ -26,6 +26,7 @@ Base: 09dfd51. Harness commit 385188a, then workspace cargo fmt 09dfd51, which a
 - Post-authentication frame bound (confirmed 2026-12-09): `recv_frame` checks the declared length against `mw_proto::MAX_PAYLOAD_LEN` (16 MiB) from the header before allocating; `MAX_PAYLOAD_LEN + 1` is `LimitExceeded`. Test both edges.
 - D1 identity files (confirmed 2026-12-09): `docs/spec/identity-files.md` is normative for `node.key`, `node.cert`, `ca.key`, `ca.pub`.
 - D2 binary dependencies (confirmed 2026-12-09): `serde_json` may be added as a workspace dependency for JSON Lines logs in binaries only. No CLI parsing crate; parse arguments with std.
+- T15 seed API (confirmed 2026-12-11, answer to the T15 BLOCKED note): mw-crypto gains (1) `ed25519::Keypair::from_seed(&[u8]) -> Result<Keypair>`, any length other than 32 rejected with a new `Error::MalformedSeed { alg, expected_len, actual_len }` whose message never contains key bytes (`MalformedKey` stays public-key only); (2) a `SecretSeed` newtype returned by `Keypair::secret_seed()`, zeroized on drop, `Debug` redacted, no `Clone`, bytes reachable only through `as_bytes(&self) -> &[u8]`; no fixed-size array in either public signature. `zeroize` becomes a direct mw-crypto dependency through `[workspace.dependencies]` at the version already in Cargo.lock: an edge, not a new crate in the tree. mw-identity gains the matching `Keystore::from_seed` and seed export.
 - D3 Pi build (confirmed 2026-12-09): `aarch64-unknown-linux-musl` is a pinned toolchain target, linked with `rust-lld`, and built by the gate's musl step.
 
 ## Maintainer-only (always STOP, never decide)
@@ -338,11 +339,17 @@ Base: 09dfd51. Harness commit 385188a, then workspace cargo fmt 09dfd51, which a
   Needs: T14 (D1 and D2 are recorded in Decisions in force)
   Cite: ADR-017 Certificate representations, Short certificate lifetimes
         (Coupled decisions), naming.mdc (anyhow in binaries, JSON Lines logs)
-  Scope: bin/mw-ca/**, crates/mw-identity/src/** (key load/save only, per
+  Scope: bin/mw-ca/**, crates/mw-crypto/src/** and crates/mw-crypto/Cargo.toml
+         (seed API only, per the T15 seed API decision),
+         crates/mw-identity/src/** (key load/save only, per
          docs/spec/identity-files.md), Cargo.toml and Cargo.lock (serde_json
-         workspace dependency only, D2), tests under the touched crates
-         (test-author)
-  Do: `mw-ca init` creates a CA keypair; `mw-ca issue` signs a node
+         and zeroize workspace dependencies only), tests under the touched
+         crates (test-author)
+  Do: first the mw-crypto seed API and Keystore::from_seed, with tests:
+  31 and 33 bytes are MalformedSeed with the exact lengths, a 32-byte seed
+  round-trips through secret_seed() to the same public key, a fixed RFC 8032
+  seed gives its known public key (byte-literal fixture), and SecretSeed's
+  Debug output contains no seed bytes. Then `mw-ca init` creates a CA keypair; `mw-ca issue` signs a node
   certificate for a node public key with a validity window; files per
   docs/spec/identity-files.md, with tests for each of its rules (exact
   lengths, 0600 and refusal of group or world readable secrets, no overwrite,

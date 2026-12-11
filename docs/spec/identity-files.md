@@ -18,8 +18,9 @@ semantics stay in ADR-017; this file only fixes how the bytes sit on disk.
 ## Rules
 
 1. **Exact lengths.** A loader rejects `node.key`, `ca.key`, or `ca.pub` whose length is not
-   exactly 32 bytes, with a typed error. The bytes go through the existing validating
-   constructors in `mw-crypto`; no second length or point check is written. `node.cert` is
+   exactly 32 bytes, with a typed error. The bytes go through the validating constructors in
+   `mw-crypto` (`ed25519::Keypair::from_seed` for seeds, `ed25519::PublicKey::from_bytes`
+   for `ca.pub`); no second length or point check is written. `node.cert` is
    decoded with `NodeCertificate::from_wire_bytes`, which already enforces the bound and
    canonical encoding.
 2. **Secret file permissions.** `node.key` and `ca.key` are created with mode `0600`. A
@@ -28,7 +29,8 @@ semantics stay in ADR-017; this file only fixes how the bytes sit on disk.
    documented gap, not a silent pass.
 3. **No overwrite.** Writers create files exclusively and fail if the file already exists.
    Replacing a key is a manual, deliberate act.
-4. **Secret handling.** Seeds are read into the zeroizing key types in `mw-crypto` and are
+4. **Secret handling.** Seeds are read into `mw-crypto`'s zeroizing types (`SecretSeed`, and
+   the signing key inside `Keypair`) and are
    never logged, printed, or included in an error message.
 5. **Public files.** `node.cert` and `ca.pub` carry no secret and have no permission rule
    beyond the platform default.
