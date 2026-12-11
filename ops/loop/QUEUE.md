@@ -321,7 +321,7 @@ Base: 09dfd51. Harness commit 385188a, then workspace cargo fmt 09dfd51, which a
   sessions"; carried over from T12 at its review round 1).
   Commit: feat(session): AuthenticatedSession with now-checked operations
 
-- [ ] T14 Slice 5 close-out
+- [x] T14 Slice 5 close-out (commit: see log)
   Needs: T13
   Cite: docs-discipline.mdc; roadmap "Testing obligation coverage"
   Scope: docs/07-roadmap.md, ops/loop/runs/SLICE-5-REPORT.md
